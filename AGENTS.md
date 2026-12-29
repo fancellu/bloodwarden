@@ -5,6 +5,8 @@ it. The Rust source is the reference for how the game should behave and look.
 
 ## Loop
 
+The commands here and in the README are for a Unix shell: on Windows, Git Bash.
+
 1. Edit, then `blood test`. It checks what the tests reach and takes a few seconds.
 2. To finish: `blood check`, `blood lint` (keep it at zero findings), then build **both** targets. `game/` must work on both.
 3. For anything visible, run the demo (`BLOODWARDEN_DEMO`, see the README) and look at the pictures. Tests cannot see.
@@ -29,8 +31,9 @@ to a scratch folder.
   length before the loop.
 - **Ids are never reused.** Harvesters and colonists refer to each other by id. A lookup that finds nothing means "gone".
 - **Distances go through `delta` or `wrap_delta`,** never a plain subtraction, because the world wraps around.
-- **`w.ps` is a snapshot** of the ship from before this frame's movement. AI, the camera and pickups read it on purpose;
-  only drawing and collisions use `w.player`.
+- **`w.ps` is a snapshot** of the ship from before this frame's movement. AI, the camera and pickups read it on purpose, and
+  so do the magnet's circle, the sprint bar and the scanner, as in Starwarden. The ship itself, its glow and collisions use
+  `w.player`.
 - **Keep the order of random draws.** The sky uses the first ones, which is why it is the same every time and matches
   Starwarden. Read a value into a `let` when two draws share an expression and the order matters.
 - **The renderer is written once** in `render.blood`, in the GLSL that OpenGL 3.3 and WebGL2 share. Hosts add the
@@ -43,6 +46,11 @@ to a scratch folder.
   it back. `Bolt` holds a `Vec`, so it is changed in place through `w.bolts[i]`. The lint about large `Copy` structs is off
   for this reason.
 - Integer overflow and underflow stop the program in release builds too. Guard every unsigned subtraction.
+- `std.f32.clamp` lets NaN through as the value and stops the program when a bound is NaN. `step` and `gather_input` keep NaN
+  out, and `no input, frame time or window can stop the game` in `game_tests.blood` tries to get it in.
+- A package with wasm-only linker flags cannot run tests, so `web/` has none. Logic goes in `game/`, which can.
+- A long session outgrows `f32`: sixty frames a second blur together after a day. Use `w.blink` for blinking, and `f64` for
+  anything that adds up over time.
 - Layers can only be provided in `main`, in tests or in `@export`s, so `main` opens the window and then provides them.
 - `provide { std.Unsafe }` has to be the outermost block when a service has `@indirect` operations.
 - A layer cannot capture something mutable. State goes in a `let` in the layer, behind a `std.sync.Mutex`.
@@ -67,8 +75,10 @@ to a scratch folder.
 - Browsers may drop the graphics context, even while the page loads. `game_graphics_lost` makes everything again.
 - Safari's touch identifiers can be huge or negative, so `host.js` hands out its own small ones.
 - If a frame stops half way, the game's handle stays empty. `host.js` shows the first error and calls no more frames.
+- Windows tells a window to resize itself for a display with another scale, but `DefWindowProcA` ignores that, so
+  `fit_display` does it.
+- Browsers do not count the *start* of a touch as permission to play sound, only its end. Tried in Chrome.
 - Windows sends `WM_SYSKEYUP`, not `WM_KEYUP`, for a key let go while Alt is held.
-
 - The files in `dist/` keep their names from build to build, unlike Trunk's. So never give them a long or `immutable` cache
   time in `vercel.json`: Vercel's default, asking whether a file has changed, is the right one.
 
@@ -90,6 +100,10 @@ glow, the best score and the edges of letters.
 
 Bloom is done before the HUD is drawn, so HUD text cannot glow. `draw_title_glow` puts the same letters in the scene, very
 bright, and the HUD's crimson ones go exactly on top.
+
+## Tests
+
+When you add a rule, break it on purpose once and see a test fail. An audit found eight rules that no test noticed.
 
 ## Style
 

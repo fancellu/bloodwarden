@@ -11,6 +11,8 @@ const FIRST: u8 = 32
 const GLYPHS: u64 = 95
 
 pub const ATLAS_SIZE: u32 = 2048
+/// Letters more pixels to the em than this are left out: they could not fit in the atlas.
+const LARGEST: u32 = 2048
 
 /// Where a glyph sits in the atlas, and relative to the pen on the baseline (y down), in pixels.
 @derive(Copy)
@@ -72,7 +74,7 @@ pub fn Font.begin(mut f: Font) { if f.full { f.restart() } }
 
 /// Finds or draws `ch` at `px` pixels to the em. `None` for characters with nothing to draw.
 priv fn Font.glyph(mut f: Font, ch: u8, px: u32) -> Option<GlyphBox> {
-    if ch <= FIRST || ch.to_u64() >= FIRST.to_u64() + GLYPHS { return .None }
+    if ch <= FIRST || ch.to_u64() >= FIRST.to_u64() + GLYPHS || px > LARGEST { return .None }
     let key = px * 256 + ch.to_u32()
     if f.cache.lookup(key) is .Some(b) { return .Some(b) }
     let lines = outline(f.starts[(ch - FIRST).to_u64()], px.to_f32() / 1000.0)
@@ -96,12 +98,13 @@ priv fn Font.glyph(mut f: Font, ch: u8, px: u32) -> Option<GlyphBox> {
 
 /// Finds room for `w` x `h` pixels.
 priv fn Font.reserve(mut f: Font, w: u32, h: u32) -> Option<(u32, u32)> {
+    if w > ATLAS_SIZE || h > ATLAS_SIZE { return .None }
     if f.x + w > ATLAS_SIZE {
         f.x = 0
         f.y += f.row
         f.row = 0
     }
-    if f.y + h > ATLAS_SIZE || w > ATLAS_SIZE {
+    if f.y + h > ATLAS_SIZE {
         f.full = true
         return .None
     }

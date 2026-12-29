@@ -68,6 +68,22 @@ test "a bonus is awarded once per threshold" {
     assert g.bombs == START_BOMBS + 2
 }
 
+test "one large award gives every bonus it passes" {
+    let g = Game {}
+    assert g.add_score(25_000)
+    assert g.bombs == START_BOMBS + 2
+    assert g.lives == START_LIVES + 1
+    // Nothing is left over for the next points.
+    assert !g.add_score(100)
+}
+
+test "the score stops at the most it can show" {
+    let g = Game { score: std.u32.MAX - 100, next_bonus: 4_294_960_000 }
+    assert g.add_score(5_000)
+    assert g.score == std.u32.MAX && g.high == std.u32.MAX
+    assert !g.add_score(5_000)
+}
+
 test "reset keeps the high score" {
     let g = Game {}
     let _ = g.add_score(1234)

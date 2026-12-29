@@ -24,6 +24,8 @@ function fail(why) {
   stopped = true;
   const box = document.getElementById("loading");
   box.classList.remove("done");
+  box.classList.add("failed");
+  box.setAttribute("role", "alert");
   box.innerHTML = "<b>BLOODWARDEN</b>";
   box.append(why);
 }
@@ -217,6 +219,7 @@ function showHint() {
   hint.hidden = !wasm || !speakers || speakers.state === "running";
 }
 if (speakers) speakers.addEventListener("statechange", showHint);
+// The start of a touch does not count for browsers, only its end, so listening for it would not help.
 // These stay for good: a phone can suspend audio again later, for example during a call.
 for (const e of ["click", "mousedown", "pointerup", "touchend", "keydown", "keyup"]) {
   document.addEventListener(e, wakeSpeakers);
@@ -246,7 +249,7 @@ const storage = {
 
 // --- Controls -------------------------------------------------------------------------------------
 
-// One bit per control, in the order `buttons` in web.blood unpacks them.
+// One bit per control, in the order `Buttons.from_bits` in input.blood unpacks them.
 const [LEFT, RIGHT, UP, DOWN, FIRE, SPRINT, MISSILE, BOMB, PAUSE, ENTER] = Array.from({ length: 10 }, (_, i) => 1 << i);
 const KEYS = {
   ArrowLeft: LEFT, KeyA: LEFT, ArrowRight: RIGHT, KeyD: RIGHT, ArrowUp: UP, KeyW: UP, ArrowDown: DOWN, KeyS: DOWN,
@@ -263,7 +266,8 @@ window.addEventListener("keydown", (e) => {
   held.add(e.code);
 });
 window.addEventListener("keyup", (e) => held.delete(e.code));
-window.addEventListener("blur", () => held.clear());
+// A Mac never says that a key was let go while Command was held.
+window.addEventListener("keyup", (e) => e.key === "Meta" && held.clear());
 
 const fingers = new Map();
 // Safari's own touch numbers can be huge or negative, which the game's numbers cannot hold.
@@ -283,6 +287,14 @@ function touched(e) {
 for (const e of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
   canvas.addEventListener(e, touched, { passive: false });
 }
+
+// Whatever happens next happens somewhere else, so nothing is held any more.
+function letGo() {
+  held.clear();
+  fingers.clear();
+}
+window.addEventListener("blur", letGo);
+document.addEventListener("visibilitychange", letGo);
 
 // Standard gamepad layout.
 const PAD = [[0, FIRE], [1, BOMB], [2, MISSILE], [5, SPRINT], [9, PAUSE], [12, UP], [13, DOWN], [14, LEFT], [15, RIGHT]];
@@ -323,13 +335,14 @@ async function run() {
   });
   const imports = { env: { ...graphics, ...sound, ...storage } };
   const response = await fetch("bloodwarden.wasm");
+  if (!response.ok) throw new Error("the server answered " + response.status);
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
   wasm = instance.exports;
   if (wasm.__wasm_call_ctors) wasm.__wasm_call_ctors();
   startGraphics();
   game = wasm.game_open(new URLSearchParams(location.search).has("demo") ? 1 : 0);
   const scratch = wasm.blood_alloc(ROOM * 8, 16) >>> 0;
-  if (!scratch) return fail(" There is not enough memory.");
+  if (!scratch) return fail("There is not enough memory.");
 
   let last = performance.now();
   function frame(now) {
@@ -374,8 +387,8 @@ async function run() {
   window.dispatchEvent(new Event("bloodwarden-started"));
 }
 
-window.addEventListener("error", (e) => fail(" The game has stopped: " + e.message));
+window.addEventListener("error", (e) => fail("The game has stopped: " + e.message));
 run().catch((e) => {
   console.error(e);
-  fail(" The game could not start: " + e.message);
+  fail("The game could not start: " + e.message);
 });

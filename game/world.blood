@@ -80,6 +80,10 @@ pub fn World.new_id(mut w: World) -> u64 {
 
 pub fn World.elapsed(w: World) -> f32 { w.time.to_f32() }
 
+/// True for half of every pair of ticks at `rate` ticks a second. It counts in `f64`, so blinking still
+/// works in a game left open for weeks.
+pub fn World.blink(w: World, rate: f64) -> bool { (w.time * rate).to_u64() % 2 == 0 }
+
 pub fn World.playing(w: World) -> bool { w.state is .Playing }
 
 /// The world keeps simulating behind the game-over screen; only the player's own systems and wave

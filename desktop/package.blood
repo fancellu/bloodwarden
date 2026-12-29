@@ -10,7 +10,7 @@ Package {
         symbols: [
             "@indirect"
             // user32
-            "RegisterClassExA", "CreateWindowExA", "LoadCursorA", "GetDC", "PeekMessageA", "TranslateMessage", "DispatchMessageA", "IsWindow", "GetClientRect", "AdjustWindowRectExForDpi", "GetForegroundWindow", "GetDpiForSystem", "GetDpiForWindow", "SetProcessDpiAwarenessContext", "GetPointerType", "ScreenToClient", "MessageBoxA"
+            "RegisterClassExA", "CreateWindowExA", "LoadCursorA", "GetDC", "PeekMessageA", "TranslateMessage", "DispatchMessageA", "IsWindow", "IsZoomed", "SetWindowPos", "GetClientRect", "AdjustWindowRectExForDpi", "GetForegroundWindow", "GetDpiForSystem", "GetDpiForWindow", "SetProcessDpiAwarenessContext", "GetPointerType", "ScreenToClient", "MessageBoxA"
             // gdi32
             "ChoosePixelFormat", "SetPixelFormat", "SwapBuffers"
             // kernel32

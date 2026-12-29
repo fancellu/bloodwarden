@@ -277,6 +277,64 @@ test "a time warp slows enemies and their shots but not mines or the ship" {
     assert w.ps.pos.x == X
 }
 
+test "a wide beam goes through mines too" {
+    let w = quiet()
+    let at = vec2(800.0, 50.0)
+    let _ = spawn_mine(mut w, at, Vec2 {})
+    let _ = spawn_mine(mut w, at.add(vec2(20.0, 0.0)), Vec2 {})
+    w.bolts.push(Bolt { pos: at, life: 0.3, wide: true })
+    update_bolts(mut w)
+    assert w.mines.is_empty() && w.bolts.len() == 1
+    assert w.game.score == 2 * MINE_SCORE
+}
+
+test "an enemy in range shoots at the ship, and its shot ends in the ground" {
+    let w = with_ship(vec2(X, 0.0))
+    let _ = spawn_enemy(mut w, .Stalker, false, vec2(X + 300.0, 0.0), false)
+    w.enemies[0].fire_cd = 0.0
+    enemy_ai(mut w)
+    assert w.shots.len() == 1
+    assert w.shots[0].vel.x < -400.0 && w.enemies[0].fire_cd >= 0.7
+    update_shots(mut w)
+    assert w.shots.len() == 1
+    w.shots[0].pos.y = height(w.shots[0].pos.x) - 1.0
+    update_shots(mut w)
+    assert w.shots.is_empty()
+    // Out of range it only gets ready again.
+    w.enemies[0].pos.x = X + 900.0
+    w.enemies[0].fire_cd = 0.0
+    enemy_ai(mut w)
+    assert w.shots.is_empty() && w.enemies[0].fire_cd >= 0.7
+}
+
+test "the speed powerup makes the ship faster" {
+    let plain = with_ship(vec2(X, 0.0))
+    let quick = with_ship(vec2(X, 0.0))
+    quick.game.grant_power(.Speed)
+    assert top_speed(mut quick) > top_speed(mut plain) * 1.3
+}
+
+/// Speed after two seconds at full throttle.
+priv fn top_speed(mut w: World) -> f32 {
+    w.dt = 1.0 / 60.0
+    w.input.mv.x = 1.0
+    for _i in 0..120 { player_control(mut w) }
+    w.ps.vel.x
+}
+
+test "the camera looks ahead of the ship and never loses it" {
+    let w = with_ship(vec2(X, 0.0))
+    w.cam.x = X
+    w.dt = 1.0 / 60.0
+    for _i in 0..240 { camera_follow(mut w) }
+    assert near(wrap_delta(w.cam.x - X), w.view.w * 0.2, 1.0)
+    // Even right after a jump, and across the seam.
+    w.ps.pos.x = WORLD_W - 10.0
+    w.cam.x = 2000.0
+    camera_follow(mut w)
+    assert near(wrap_delta(w.ps.pos.x - w.cam.x).abs(), w.view.w * 0.36, 0.1)
+}
+
 // --- Colonists ---------------------------------------------------------------------------------
 
 test "a falling colonist is caught, then set down" {
@@ -512,6 +570,32 @@ test "a magnet pulls pickups in" {
     assert w.pickups[1].vel.y == -SHIELD_FALL
 }
 
+test "a shield fizzles out where there is no ground" {
+    let w = world_at(vec2(X + 2000.0, 100.0))
+    w.game.phase = .Void
+    let _ = spawn_pickup(mut w, vec2(X, 100.0), .Shield)
+    w.dt = SHIELD_LIFE_VOID * 0.9
+    update_pickups(mut w)
+    assert w.pickups.len() == 1
+    update_pickups(mut w)
+    assert w.pickups.is_empty()
+}
+
+test "only so many pickups fall at once" {
+    let w = quiet()
+    w.game.phase = .Void
+    for _i in 0..400 {
+        let h = spawn_enemy(mut w, .Hive, true, vec2(X, 0.0), false)
+        w.hurt(h, LETHAL)
+        apply_damage(mut w)
+        w.enemies.clear()
+    }
+    let shields: u64 = 0
+    for p in w.pickups { if p.kind is .Shield { shields += 1 } }
+    assert shields == SHIELD_FALLING_MAX
+    assert w.pickups.len() - shields == POWER_FALLING_MAX
+}
+
 // --- Waves -------------------------------------------------------------------------------------
 
 test "losing the last colonist destroys the planet, and surviving rebuilds it" {
@@ -542,6 +626,19 @@ test "a wave is not cleared while its last enemy is arriving" {
     w.enemies.clear()
     run_waves(mut w)
     assert w.game.wave == 2
+}
+
+test "dawdling brings out Stalkers, up to three at a time" {
+    let w = with_ship(vec2(X, 0.0))
+    spawn_colonists(mut w)
+    let _ = spawn_enemy(mut w, .Hive, false, vec2(X, 0.0), false)
+    w.game.wave_state = .Active
+    w.game.wave_time = STALKER_AFTER - 1.0
+    w.dt = 0.5
+    run_waves(mut w)
+    assert w.enemies.len() == 1
+    for _i in 0..200 { run_waves(mut w) }
+    assert kinds(w) == [Kind.Hive, Kind.Stalker, Kind.Stalker, Kind.Stalker]
 }
 
 // --- Effects -----------------------------------------------------------------------------------

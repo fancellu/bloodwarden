@@ -208,7 +208,7 @@ priv fn scan_dome(o: Dome, s: Scanner, mut d: DrawList) {
 }
 
 priv fn scan_colonists(w: World, s: Scanner, mut d: DrawList) {
-    let blink = even_tick(w.elapsed(), 8.0)
+    let blink = w.blink(8.0)
     for c in w.colonists {
         match c.state {
             .Sheltered(_) => {}

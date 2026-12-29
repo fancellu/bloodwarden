@@ -19,6 +19,8 @@ pub enum WaveState {
     Active
 }
 
+const FIRST_BONUS: u64 = BONUS_EVERY.to_u64()
+
 /// The scoreboard of one run.
 @derive(Copy)
 pub struct Game {
@@ -30,7 +32,8 @@ pub struct Game {
     pub wave: u32 = 1
     pub phase: Phase = .Planet
     pub void_waves_left: u32 = 0
-    pub next_bonus: u32 = BONUS_EVERY
+    /// Wider than the score, so that it can always be ahead of it.
+    pub next_bonus: u64 = FIRST_BONUS
     pub wave_state: WaveState = .Intermission(2.5)
     pub wave_time: f32 = 0.0
     pub stalker_timer: f32 = 0.0
@@ -90,15 +93,20 @@ pub fn Power.duration(p: Power) -> f32 { if p is .Invincible { POWER_INVINCIBLE_
 /// Starts a fresh run, keeping the high score.
 pub fn Game.reset(mut g: Game) { g = Game { high: g.high } }
 
-/// Adds points; returns true when the score crossed a bonus threshold.
+/// Adds points, up to the most the score can show, and gives every bonus they earn. Returns true when
+/// there was one.
 pub fn Game.add_score(mut g: Game, pts: u32) -> bool {
-    g.score += pts
+    let room = std.u32.MAX - g.score
+    g.score += std.num.min(pts, room)
     g.high = std.num.max(g.high, g.score)
-    if g.score < g.next_bonus { return false }
-    if g.next_bonus % SHIP_BONUS_EVERY == 0 { g.lives += 1 }
-    g.next_bonus += BONUS_EVERY
-    g.bombs += 1
-    true
+    let earned = false
+    while g.score.to_u64() >= g.next_bonus {
+        if g.next_bonus % SHIP_BONUS_EVERY.to_u64() == 0 { g.lives += 1 }
+        g.next_bonus += BONUS_EVERY.to_u64()
+        g.bombs += 1
+        earned = true
+    }
+    earned
 }
 
 /// Score multiplier for enemy kills: x2 after `COMBO_STEP` quick kills, up to `COMBO_MAX`.

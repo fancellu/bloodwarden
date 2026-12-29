@@ -35,6 +35,8 @@ of it applies here.
 
 ## Build and run
 
+The commands below are for a Unix shell. On Windows, use Git Bash.
+
 You need Blood 0.0.26, Clang 16 or newer with `lld-link` and `wasm-ld` (`scoop install llvm`), and for the Windows version
 the Visual C++ build tools and the Windows SDK. The first build takes the longest; after that, seconds.
 
@@ -145,13 +147,17 @@ show off one thing each (set them to 1): `_VOID`, `_GALLERY`, `_CARRY`, `_POWER`
 
 - A wave no longer counts as cleared at the moment its last enemy arrives. In Starwarden, destroying everything else
   first ends the wave while that enemy is still warping in.
+- One large award gives every bonus it passes at once. Starwarden gives one, and the rest with the next points.
+- The sky fills very wide and very tall windows, and nebulae no longer pop at the edges of a 32:9 screen.
+- On large touchscreens the pause button stays clear of the readouts, and button labels fit their buttons.
 - The game-over screen's score keeps up if a last missile scores after the end.
 - Desktop means Windows. Pads there must speak XInput (Xbox and compatible).
 - Blood is pre-alpha, so a newer compiler may need changes here.
 
 ## Licences
 
-MIT, as the original: see [LICENSE](LICENSE). Two pieces of data come from others, by way of Bevy:
+MIT, as the original: see [LICENSE](LICENSE). `scripts/build-web.sh` copies the licences into `dist/`; if you give someone
+the Windows program, send `LICENSE` and `licenses/` along. Two pieces of data come from others, by way of Bevy:
 
 - The letter shapes in `game/font_data.blood` are Fira Mono, under the [SIL Open Font License](licenses/FiraMono-OFL.txt).
 - The colour table in `game/tony_data.blood` is TonyMcMapface by Tomasz Stachowiak, under the

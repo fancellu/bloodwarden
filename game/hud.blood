@@ -58,7 +58,7 @@ pub fn score_text(w: World) -> str {
     let mult = w.game.multiplier()
     if mult > 1 { out.push("\nCOMBO x$mult") }
     // Active powerups with whole seconds left; each blinks as it is about to run out.
-    let blink_off = even_tick(w.elapsed(), 6.0)
+    let blink_off = w.blink(6.0)
     for p in POWERS {
         let left = w.game.power_left(p)
         if left <= 0.0 { continue }
@@ -213,23 +213,26 @@ priv fn draw_touch(w: World, p: Panel, mut d: DrawList, mut f: Font) {
     let k = p.sp.scale
     let lay = touch_layout(p.w * k, p.h * k, ts.touch_scale)
     let range = stick_range(ts.touch_scale)
+    let finger = ts.touch_scale / k
     if ts.stick is .Some(s) {
         let knob = s.origin.add(s.at.sub(s.origin).clamp_len(range))
-        button(p, mut d, mut f, Disc { at: s.origin, r: range }, "", rgb(0.6, 0.9, 1.0), false)
-        button(p, mut d, mut f, Disc { at: knob, r: range * 0.45 }, "", rgb(0.8, 1.0, 1.0), true)
+        button(p, mut d, mut f, finger, Disc { at: s.origin, r: range }, "", rgb(0.6, 0.9, 1.0), false)
+        button(p, mut d, mut f, finger, Disc { at: knob, r: range * 0.45 }, "", rgb(0.8, 1.0, 1.0), true)
     }
-    button(p, mut d, mut f, lay.fire, "FIRE", rgb(0.4, 1.0, 1.0), ts.fire)
-    button(p, mut d, mut f, lay.missile, "MISSILE", rgb(1.0, 0.7, 0.2), ts.missile)
-    button(p, mut d, mut f, lay.bomb, "BOMB", rgb(1.0, 0.3, 0.8), ts.bomb)
-    button(p, mut d, mut f, lay.sprint, "SPRINT", rgb(0.5, 1.0, 0.5), ts.sprint)
-    button(p, mut d, mut f, lay.pause, "II", rgb(1.0, 1.0, 1.0), false)
+    button(p, mut d, mut f, finger, lay.fire, "FIRE", rgb(0.4, 1.0, 1.0), ts.fire)
+    button(p, mut d, mut f, finger, lay.missile, "MISSILE", rgb(1.0, 0.7, 0.2), ts.missile)
+    button(p, mut d, mut f, finger, lay.bomb, "BOMB", rgb(1.0, 0.3, 0.8), ts.bomb)
+    button(p, mut d, mut f, finger, lay.sprint, "SPRINT", rgb(0.5, 1.0, 0.5), ts.sprint)
+    button(p, mut d, mut f, finger, lay.pause, "II", rgb(1.0, 1.0, 1.0), false)
 }
 
-priv fn button(p: Panel, mut d: DrawList, mut f: Font, at: Disc, label: str, c: Color, pressed: bool) {
+/// `finger` is the size of a finger-sized unit, so that a label always fits its button.
+priv fn button(p: Panel, mut d: DrawList, mut f: Font, finger: f32, at: Disc, label: str, c: Color, pressed: bool) {
     let k = 1.0 / p.sp.scale
     let mid = at.at.scale(k)
     let r = at.r * k
     d.disc(mid, r, c.with_alpha(if pressed { 0.32 } else { 0.10 }))
-    d.ring(mid, r - 1.0, 2.0, c.with_alpha(0.55))
-    write(p, mut d, mut f, label, vec2(mid.x, mid.y - 13.0 * LINE * 0.5), 13.0, .Center, c.with_alpha(0.8))
+    d.ring(mid, r - finger, finger * 2.0, c.with_alpha(0.55))
+    let size = 12.0 * finger
+    write(p, mut d, mut f, label, vec2(mid.x, mid.y - size * LINE * 0.5), size, .Center, c.with_alpha(0.8))
 }

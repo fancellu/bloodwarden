@@ -15,7 +15,8 @@ pub const MAX_STEP: f32 = 0.25
 
 /// Advances the game by `dt` seconds. `demo` plays instead of the player when there is one.
 pub fn step(mut w: World, raw: RawInput, dt: f32, mut demo: Option<Demo>) needs { Store } {
-    w.dt = std.f32.clamp(dt, 0.0, MAX_STEP)
+    // Written so that a clock that goes backwards, or gives no number at all, counts as no time.
+    w.dt = if dt > 0.0 { std.f32.min(dt, MAX_STEP) } else { 0.0 }
     w.time += w.dt.to_f64()
     change_state(mut w)
 

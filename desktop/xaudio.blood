@@ -94,28 +94,34 @@ pub fn Mixer.open() -> Mixer needs { AudioSys, Voice, std.Unsafe } {
     Mixer { voices, set_volume: method(any, 12), submit: method(any, 21), get_state: method(any, 25) }
 }
 
+const SILENCE: SoundBuffer = SoundBuffer { flags: 0, bytes: 0, data_low: 0, data_high: 0 }
+
 /// Copies samples to memory that is never moved or freed, since XAudio2 reads them as it plays.
 priv fn keep(samples: [f32]) -> SoundBuffer needs { AudioSys } {
     let bytes = samples.len() * 4
     let at = AudioSys.alloc(AudioSys.process_heap(), 0, bytes)
-    if at == 0 { return SoundBuffer { flags: 0, bytes: 0, data_low: 0, data_high: 0 } }
+    if at == 0 { return SILENCE }
     AudioSys.copy(at, samples, bytes)
     // The flag marks the end of a sound.
     SoundBuffer { flags: 0x40, bytes: bytes.to_u32(), data_low: at.to_u32(), data_high: (at >> 32).to_u32() }
 }
 
-pub layer Speaker.XAudio(m: view Mixer): bloodwarden.Speaker needs { AudioSys, Voice } {
-    let sounds: std.sync.Mutex<Vec<SoundBuffer>> = std.sync.Mutex.new([])
+/// A silent slot for each sound the game has.
+priv fn no_sounds() -> Vec<SoundBuffer> { [SILENCE for _s in bloodwarden.SOUNDS] }
 
-    fn load(_slot: u32, samples: [f32]) {
+pub layer Speaker.XAudio(m: view Mixer): bloodwarden.Speaker needs { AudioSys, Voice } {
+    let sounds: std.sync.Mutex<Vec<SoundBuffer>> = std.sync.Mutex.new(no_sounds())
+
+    fn load(slot: u32, samples: [f32]) {
         let b = keep(samples)
-        // They arrive in order, so a sound's place in the list is its slot.
-        sounds.with { mut s => s.push(b) }
+        let n = slot.to_u64()
+        sounds.with { mut s => if n < s.len() { s[n] = b } }
     }
 
     fn play(slot: u32, volume: f32) {
         if m.voices.is_empty() { return }
-        let b = sounds.with { mut s => s[slot.to_u64()] }
+        let n = slot.to_u64()
+        let b = sounds.with { mut s => if n < s.len() { s[n] } else { SILENCE } }
         if b.bytes == 0 { return }
         for v in m.voices[0..VOICES] {
             let s = VoiceState {}

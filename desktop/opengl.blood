@@ -7,6 +7,7 @@ namespace bloodwarden.desktop
 pub extern service Gl {
     fn create_context(dc: u64) -> u64 = "wglCreateContext"
     fn make_current(dc: u64, context: u64) -> i32 = "wglMakeCurrent"
+    fn delete_context(context: u64) -> i32 = "wglDeleteContext"
     fn proc(name: std.ffi.CStr) -> u64 = "wglGetProcAddress"
     fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor"
     fn clear(what: u32) = "glClear"
@@ -132,6 +133,19 @@ priv fn GlProcs.load() -> GlProcs needs { Gl } {
     }
 }
 
+/// True when the driver has every function. Some drivers answer with a small number or -1 instead of 0.
+priv fn GlProcs.complete(p: GlProcs) -> bool {
+    let all: Vec<u64> = [
+        p.active_texture, p.attach_shader, p.bind_buffer, p.bind_framebuffer, p.bind_renderbuffer, p.bind_vertex_array, p.blend_color
+        p.blit_framebuffer, p.buffer_data, p.check_framebuffer, p.compile_shader, p.create_program, p.create_shader
+        p.delete_framebuffers, p.delete_renderbuffers, p.enable_attribute, p.framebuffer_renderbuffer, p.framebuffer_texture
+        p.gen_buffers, p.gen_framebuffers, p.gen_renderbuffers, p.gen_vertex_arrays, p.get_program_log, p.get_program
+        p.get_shader_log, p.get_shader, p.get_uniform_location, p.link_program, p.renderbuffer_storage, p.shader_source
+        p.tex_image3, p.uniform1i, p.uniform4f, p.use_program, p.vertex_attribute
+    ]
+    all.find_index({ a => a <= 3 || a == std.u64.MAX }).is_none()
+}
+
 /// Creates an OpenGL 3.3 context for the window and makes it current. `None` when the graphics driver
 /// has nothing that new.
 pub fn open_gl(w: Window) -> Option<GlProcs> needs { Gl, Gl3 } {
@@ -144,9 +158,11 @@ pub fn open_gl(w: Window) -> Option<GlProcs> needs { Gl, Gl3 } {
     let wanted: [i32; 7] = [0x2091, 3, 0x2092, 3, 0x9126, 1, 0]
     let context = Gl3.create_context(create, w.dc, 0, wanted)
     if context == 0 || Gl.make_current(w.dc, context) == 0 { return .None }
+    let _ = Gl.delete_context(old)
     let pace = Gl.proc(c"wglSwapIntervalEXT")
     if pace != 0 { let _ = Gl3.swap_interval(pace, 1) }
-    .Some(GlProcs.load())
+    let p = GlProcs.load()
+    if p.complete() { .Some(p) } else { .None }
 }
 
 const TEXTURE_2D: u32 = 0x0DE1

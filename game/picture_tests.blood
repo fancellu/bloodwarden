@@ -11,9 +11,21 @@ test "every mesh is whole triangles of sensible size" {
         }
     }
     for p in POWERS { assert a.pickup(.Power(p)).points.len() > 120 }
-    // A dome's windows and barrel change with the number inside.
-    assert a.dome(0).points.len() == a.dome(2).points.len()
-    assert a.dome(9).points.len() == a.dome(2).points.len()
+}
+
+/// How many points of a mesh have this colour.
+priv fn painted(m: Mesh, c: Color) -> u64 {
+    let n: u64 = 0
+    for p in m.points { if p.color == c { n += 1 } }
+    n
+}
+
+test "a dome lights a window for each colonist inside, and its turret when full" {
+    let a = Art.new()
+    assert painted(a.dome(0), C_WHITE) == 0
+    assert painted(a.dome(1), C_WHITE) == 6 && painted(a.dome(1), C_AMBER) == 0
+    assert painted(a.dome(2), C_WHITE) == 12 && painted(a.dome(2), C_AMBER) == 12
+    assert painted(a.dome(9), C_AMBER) == 12
 }
 
 test "a mesh is scaled, then turned, then moved" {
@@ -88,6 +100,16 @@ test "every printable character can be drawn at any size" {
     for p in f.patches { assert p.x + p.w <= ATLAS_SIZE && p.y + p.h <= ATLAS_SIZE }
 }
 
+test "absurdly large text is left out rather than stopping the game" {
+    let f = Font.new()
+    let d = DrawList {}
+    for scale in [30.0f32, 1000.0, 200_000.0, 90_000_000.0] {
+        draw_line_of_text(mut d, mut f, TextSpace { scale, up: false }, "W", 0.0, 0.0, 92.0, C_WHITE)
+    }
+    assert d.verts.is_empty()
+    assert !f.full
+}
+
 test "a full atlas starts again" {
     let f = Font.new()
     let d = DrawList {}
@@ -156,6 +178,67 @@ test "wider blurs count for more" {
     assert near(bloom_weight(0), 0.22, 0.0001)
     assert bloom_weight(1) > bloom_weight(0)
     assert bloom_weight(7) <= 1.0
+}
+
+priv fn sky(w: World, b: Backdrop) -> DrawList {
+    let d = DrawList {}
+    draw_background(w, b, mut d)
+    d
+}
+
+test "the sky covers windows of every shape" {
+    let rng = Rng {}
+    let b = Backdrop.new(mut rng)
+    for size in [vec2(1280.0, 720.0), vec2(5120.0, 1440.0), vec2(1900.0, 60.0), vec2(390.0, 844.0), vec2(200.0, 2000.0)] {
+        let w = World { view: View.fit(size.x, size.y) }
+        let half = vec2(w.view.w * 0.5, w.view.h * 0.5)
+        let sky = sky(w, b)
+        let lo = Vec2 {}
+        let hi = Vec2 {}
+        let stars_hi: f32 = 0.0
+        let stars_x: f32 = 0.0
+        for v in sky.verts {
+            lo = vec2(std.f32.min(lo.x, v.pos.x), std.f32.min(lo.y, v.pos.y))
+            hi = vec2(std.f32.max(hi.x, v.pos.x), std.f32.max(hi.y, v.pos.y))
+            if v.mode == SOFT && v.color.a == 1.0 {
+                stars_hi = std.f32.max(stars_hi, v.pos.y)
+                stars_x = std.f32.max(stars_x, v.pos.x)
+            }
+        }
+        assert lo.x <= -half.x && hi.x >= half.x && lo.y <= -half.y && hi.y >= half.y
+        // There are stars all the way to the edges.
+        assert stars_hi > half.y * 0.85 && stars_x > half.x * 0.85
+    }
+}
+
+test "a nebula leaving one side of a very wide window does not jump to the other" {
+    let rng = Rng {}
+    let b = Backdrop.new(mut rng)
+    let w = World { view: View.fit(5120.0, 1440.0) }
+    let before: Vec<Vertex> = []
+    for i in 0u32..4000 {
+        w.time = i.to_f64() * 0.5
+        let sky = sky(w, b)
+        // Every nebula is a quad of six; what is on screen near the edge now was near there before.
+        let now: Vec<Vertex> = [v for v in sky.verts if v.mode == SOFT && v.color.a < 0.2]
+        for q in 0..now.len() / 6 {
+            let x = now[q * 6].pos.x
+            let right = now[q * 6 + 1].pos.x
+            if i == 0 || right < -w.view.w * 0.5 + 2.0 || x > w.view.w * 0.5 - 2.0 { continue }
+            assert before.find_index({ v => (v.pos.x - x).abs() < 1.0 }).is_some()
+        }
+        before = now
+    }
+}
+
+test "the sky moves as smoothly after a month as at the start" {
+    let rng = Rng {}
+    let b = Backdrop.new(mut rng)
+    let w = World { time: 2_592_000.0 }
+    let first = sky(w, b).verts[18].pos.x
+    w.time += 1.0 / 60.0
+    let step = first - sky(w, b).verts[18].pos.x
+    assert near(step, 14.0 / 60.0 * NEBULA_FACTOR, 0.002)
 }
 
 test "whole frames can be drawn in every state, size and mode" {

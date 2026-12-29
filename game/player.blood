@@ -127,7 +127,7 @@ pub fn player_control(mut w: World) {
     let flip = p.flip + (p.facing - p.flip) * smooth(18.0, dt)
     p.flip = if flip.abs() < 0.05 { 0.05 * p.facing } else { flip }
     p.tilt = p.vel.y * 0.0005 * p.facing
-    p.hidden = p.invuln > 0.0 && !invincible && even_tick(t, 14.0)
+    p.hidden = p.invuln > 0.0 && !invincible && w.blink(14.0)
 
     // The flame stretches while sprinting.
     let thrust = mv.x.abs()

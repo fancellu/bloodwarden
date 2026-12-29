@@ -79,22 +79,6 @@ pub fn game_open(demo: u32) -> u64 {
     }
 }
 
-/// Bits for the controls of one device, in the order `host.js` packs them.
-priv fn buttons(bits: u32) -> bloodwarden.Buttons {
-    bloodwarden.Buttons {
-        left: bits & 1 != 0
-        right: bits & 2 != 0
-        up: bits & 4 != 0
-        down: bits & 8 != 0
-        fire: bits & 16 != 0
-        sprint: bits & 32 != 0
-        missile: bits & 64 != 0
-        bomb: bits & 128 != 0
-        pause: bits & 256 != 0
-        enter: bits & 512 != 0
-    }
-}
-
 /// Plays and draws one frame. `pads` holds three numbers for each gamepad: button bits, stick x and
 /// stick y. `fingers` holds four for each touch: id, x, y and whether it is new.
 @export("game_frame")
@@ -103,12 +87,12 @@ pub fn game_frame(game: u64, dt: f32, width: u32, height: u32, touch_scale: f32,
         width: width.to_f32()
         height: height.to_f32()
         touch_scale
-        keys: buttons(keys)
-        tapped: buttons(tapped)
+        keys: bloodwarden.Buttons.from_bits(keys)
+        tapped: bloodwarden.Buttons.from_bits(tapped)
     }
     for i in 0..pads.len() / 3 {
         let stick = bloodwarden.vec2(pads[i * 3 + 1], pads[i * 3 + 2])
-        raw.pads.push(bloodwarden.Pad { held: buttons(pads[i * 3].to_u32()), stick })
+        raw.pads.push(bloodwarden.Pad { held: bloodwarden.Buttons.from_bits(pads[i * 3].to_u32()), stick })
     }
     for i in 0..fingers.len() / 4 {
         let pos = bloodwarden.vec2(fingers[i * 4 + 1], fingers[i * 4 + 2])

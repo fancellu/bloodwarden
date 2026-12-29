@@ -57,6 +57,23 @@ test "a touch on the left steers, and the stick follows a long drag" {
     assert w.input.mv == Vec2 {}
 }
 
+test "the pause button stays clear of the readouts on every screen" {
+    for size in [vec2(844.0, 390.0), vec2(1180.0, 820.0), vec2(2560.0, 1440.0), vec2(3072.0, 1728.0)] {
+        let l = touch_layout(size.x, size.y, 1.0)
+        // Four lines of 16, from 10 down.
+        assert l.pause.at.y - l.pause.r > (10.0 + 4.0 * 16.0 * LINE) * View.fit(size.x, size.y).scale
+    }
+}
+
+test "a stick or finger that sends no real number is ignored" {
+    let w = World {}
+    let bad = Finger { id: 1, pos: vec2(100.0, 100.0), fresh: true }
+    gather_input(mut w, RawInput { touch_scale: 0.0, pads: [Pad { stick: vec2(std.f32.NAN, 1.0) }], fingers: [bad] })
+    assert w.input.mv == vec2(0.0, 1.0)
+    gather_input(mut w, RawInput { touch_scale: 0.0, fingers: [Finger { id: 1, pos: vec2(std.f32.NAN, 90.0) }] })
+    assert std.f32.is_finite(w.input.mv.x + w.input.mv.y)
+}
+
 test "touch buttons act without steering" {
     let w = World {}
     let l = touch_layout(1280.0, 720.0, 1.0)
@@ -65,4 +82,13 @@ test "touch buttons act without steering" {
     assert !w.input.start && w.touch.stick.is_none()
     gather_input(mut w, RawInput { fingers: [Finger { id: 1, pos: l.bomb.at }, Finger { id: 2, pos: l.sprint.at }] })
     assert !w.input.bomb && w.input.sprint
+}
+
+test "control bits are in the order host.js packs them" {
+    assert Buttons.from_bits(0) == Buttons {}
+    assert Buttons.from_bits(1) == Buttons { left: true }
+    assert Buttons.from_bits(2 | 4) == Buttons { right: true, up: true }
+    assert Buttons.from_bits(8 | 16) == Buttons { down: true, fire: true }
+    assert Buttons.from_bits(32 | 64) == Buttons { sprint: true, missile: true }
+    assert Buttons.from_bits(128 | 256 | 512) == Buttons { bomb: true, pause: true, enter: true }
 }

@@ -1,0 +1,29 @@
+namespace bloodwarden.desktop
+
+test "structs are the sizes Windows expects" {
+    assert std.mem.size_of<WindowClass>() == 80
+    assert std.mem.size_of<PixelFormat>() == 40
+    assert std.mem.size_of<Message>() == 48
+    assert std.mem.size_of<PadState>() == 16
+    assert std.mem.size_of<SoundBuffer>() == 44
+    assert std.mem.size_of<VoiceState>() == 20
+    // The last member ends at 18, which is all Windows reads.
+    assert std.mem.size_of<WaveFormat>() == 20
+    // The vertex layout in opengl.blood and host.js counts on this one.
+    assert std.mem.size_of<bloodwarden.Vertex>() == 36
+}
+
+test "keys are told apart by place, and the numeric pad is not the arrows" {
+    let m = Message { lparam: (1 << 24) | (0x4B << 16) | 1 }
+    assert scan_code(m) == 0x14B
+    let keys = Vec.filled<bool>(512, false)
+    keys[0x4B] = true
+    assert buttons_of(keys) == bloodwarden.Buttons {}
+    keys[0x14B] = true
+    keys[0x39] = true
+    assert buttons_of(keys) == bloodwarden.Buttons { left: true, fire: true }
+}
+
+test "a stick at its very end is exactly one" {
+    assert stick(32767) == 1.0 && stick(-32768) == -1.0 && stick(0) == 0.0
+}

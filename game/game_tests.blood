@@ -123,6 +123,83 @@ priv fn play(demo: Demo, secs: f32) -> World needs { Store } {
     w
 }
 
+/// Remembers the last text written.
+priv layer Store.Spy(seen: view std.cell.Cell<u64>): Store {
+    fn read() -> Option<str> { .None }
+    fn write(_text: str) { seen.set(seen.get() + 1) }
+    fn now() -> u64 { 5 }
+}
+
+test "a climbing best score is saved every two seconds, not every frame" {
+    let writes: std.cell.Cell<u64> = std.cell.Cell.new(0)
+    provide { Store.Spy(writes) } {
+        let w = World { state: .Paused }
+        for _i in 0..600 {
+            w.game.high += 10
+            tick(mut w, RawInput {})
+        }
+    }
+    assert writes.get() == 5 || writes.get() == 4
+}
+
+test "a clock that stops, runs backwards or gives no number cannot hurt the game" {
+    provide { Store.Null } {
+        let w = play(Demo {}, 6.0)
+        let t = w.time
+        let none: Option<Demo> = .None
+        for dt in [0.0f32, -1.0, std.f32.NAN, std.f32.NEG_INFINITY] { step(mut w, RawInput {}, dt, mut none) }
+        assert w.time == t
+        step(mut w, RawInput {}, std.f32.INFINITY, mut none)
+        assert w.time == t + 0.25
+        check_world(w)
+    }
+}
+
+/// A made-up player: anything can be held, touched or tilted at any moment.
+priv fn chaos(mut r: Rng) -> RawInput {
+    let bits = r.next_u32()
+    let held = Buttons {
+        left: bits & 1 != 0
+        right: bits & 6 == 0
+        up: bits & 24 == 0
+        down: bits & 96 == 0
+        fire: bits & 128 != 0
+        sprint: bits & 256 != 0
+        missile: bits & 0x3E00 == 0
+        bomb: bits & 0x3FC000 == 0
+        pause: bits & 0x3FC00000 == 0
+        enter: bits & 0xC0000000 == 0
+    }
+    let raw = RawInput { width: r.range(0.0, 4000.0), height: r.range(0.0, 2200.0), touch_scale: r.range(0.0, 4.0), keys: held, tapped: held }
+    let stick = vec2(r.range(-1.0, 1.0), if bits & 15 == 0 { std.f32.NAN } else { r.range(-1.0, 1.0) })
+    raw.pads.push(Pad { held, stick })
+    for id in 0..r.index(4) {
+        let at = vec2(r.range(-50.0, raw.width + 50.0), r.range(-50.0, raw.height + 50.0))
+        raw.fingers.push(Finger { id, pos: at, fresh: r.index(3) == 0 })
+    }
+    raw
+}
+
+test "no input, frame time or window can stop the game" {
+    provide { Gpu.Null, Speaker.Null, Store.Null } {
+        for seed in 1u64..7 {
+            let r = Rng { state: seed * 0x9E37_79B9 }
+            let a = App.open(.None)
+            for i in 0u32..1500 {
+                let dt = if r.index(20) == 0 { r.range(0.0, 1.0) } else { r.range(0.0, 0.05) }
+                // Far enough in for Miners, and sometimes in the void.
+                if i == 300 { a.world.game.wave = 12 }
+                if i == 700 { a.world.colonists.clear() }
+                a.frame(chaos(mut r), dt, r.index(5) == 0)
+                if r.index(300) == 0 { a.graphics_lost() }
+            }
+            for e in a.world.enemies { assert sane(e.pos) && std.f32.is_finite(e.vel.x + e.vel.y) }
+            for c in a.world.colonists { assert sane(c.pos) }
+            assert sane(a.world.ps.pos) && sane(vec2(a.world.cam.x, 0.0))
+        }
+    }
+}
+
 test "a long self-played game holds together" {
     provide { Store.Null } {
         let w = play(Demo {}, 240.0)
@@ -154,6 +231,7 @@ test "the other demos run" {
         assert play(Demo { miner: true }, 6.0).mines.len() >= 5
         assert play(Demo { gallery: true, power: true }, 7.5).pickups.len() == 7
         assert play(Demo { gallery: true }, 3.3).enemies.len() >= 12
-        assert play(Demo { power: true }, 40.0).game.high > 0
+        // One powerup is dropped on the ship every six seconds.
+        assert play(Demo { power: true }, 4.0).game.power_on(.Speed)
     }
 }

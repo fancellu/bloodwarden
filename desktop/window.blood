@@ -78,6 +78,8 @@ pub extern service Win {
     fn is_window(window: u64) -> i32 = "IsWindow"
     fn client_rect(window: u64, mut r: Rect) -> i32 = "GetClientRect"
     fn adjust_rect(mut r: Rect, style: u32, menu: i32, ex: u32, dpi: u32) -> i32 = "AdjustWindowRectExForDpi"
+    fn move_window(window: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn is_maximised(window: u64) -> i32 = "IsZoomed"
     fn foreground() -> u64 = "GetForegroundWindow"
     fn system_dpi() -> u32 = "GetDpiForSystem"
     fn window_dpi(window: u64) -> u32 = "GetDpiForWindow"
@@ -87,7 +89,7 @@ pub extern service Win {
     fn choose_format(dc: u64, f: PixelFormat) -> i32 = "ChoosePixelFormat"
     fn set_format(dc: u64, id: i32, f: PixelFormat) -> i32 = "SetPixelFormat"
     fn swap(dc: u64) -> i32 = "SwapBuffers"
-    fn module(name: std.ffi.CStr) -> u64 = "GetModuleHandleA"
+    fn module(name: Option<std.ffi.CStr>) -> u64 = "GetModuleHandleA"
     fn proc_address(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
     fn sleep(ms: u32) = "Sleep"
     fn message_box(owner: u64, text: std.ffi.CStr, title: std.ffi.CStr, kind: u32) -> i32 = "MessageBoxA"
@@ -98,6 +100,8 @@ pub extern service Win {
 pub struct Window {
     pub handle: u64
     pub dc: u64
+    /// Scale of the display the window was last sized for: 96 is 100%.
+    priv dpi: u32
     /// Keys held, by scan code; the second half is for the "extended" ones such as the arrows.
     priv keys: Vec<bool>
     priv fingers: Vec<bloodwarden.Finger> = []
@@ -125,12 +129,12 @@ pub fn Window.open(width: i32, height: i32) -> Option<Window> needs { Win } {
     let _ = Win.adjust_rect(mut r, OVERLAPPED, 0, 0, dpi)
 
     let name: std.ffi.CStr = c"Bloodwarden"
-    let instance = Win.module(c"bloodwarden.exe")
+    let instance = Win.module(.None)
     let _ = Win.register_class(WindowClass {
         size: 80
         style: CLASS_STYLE
         // Windows' own default procedure: everything the game wants to know is in the message queue.
-        proc: Win.proc_address(Win.module(c"user32.dll"), c"DefWindowProcA")
+        proc: Win.proc_address(Win.module(.Some(c"user32.dll")), c"DefWindowProcA")
         class_extra: 0
         window_extra: 0
         instance
@@ -148,7 +152,7 @@ pub fn Window.open(width: i32, height: i32) -> Option<Window> needs { Win } {
     // Draw to window, OpenGL, double buffered; 32-bit colour.
     let f = PixelFormat { size: 40, version: 1, flags: 0x25, pixel_type: 0, color_bits: 32 }
     if Win.set_format(dc, Win.choose_format(dc, f), f) == 0 { return .None }
-    .Some(Window { handle, dc, keys: Vec.filled<bool>(512, false) })
+    .Some(Window { handle, dc, dpi, keys: Vec.filled<bool>(512, false) })
 }
 
 const KEY_DOWN: u32 = 0x0100
@@ -200,6 +204,7 @@ pub fn Window.poll(mut w: Window) -> Option<bloodwarden.RawInput> needs { Win } 
         w.brief.clear()
     }
 
+    w.fit_display()
     let r = Rect {}
     let _ = Win.client_rect(w.handle, mut r)
     let taps = buttons_of(tapped)
@@ -212,6 +217,27 @@ pub fn Window.poll(mut w: Window) -> Option<bloodwarden.RawInput> needs { Win } 
         pads: w.read_pads()
         fingers: w.fingers.clone()
     })
+}
+
+/// Keep the position and the order of windows, and do not take the keyboard.
+const ONLY_SIZE: u32 = 0x16
+
+/// Keeps the window as large to the eye when it lands on a display with another scale. Windows asks a
+/// window to do this in a message that its default procedure ignores.
+priv fn Window.fit_display(mut w: Window) needs { Win } {
+    let dpi = Win.window_dpi(w.handle)
+    if dpi == 0 || dpi == w.dpi { return }
+    let r = Rect {}
+    let _ = Win.client_rect(w.handle, mut r)
+    // A minimised window has no size to go by; it is seen to once it is back.
+    if r.right == 0 || r.bottom == 0 { return }
+    let was = w.dpi.to_i32()
+    w.dpi = dpi
+    if Win.is_maximised(w.handle) != 0 { return }
+    r.right = r.right * dpi.to_i32() / was
+    r.bottom = r.bottom * dpi.to_i32() / was
+    let _ = Win.adjust_rect(mut r, OVERLAPPED, 0, 0, dpi)
+    let _ = Win.move_window(w.handle, 0, 0, 0, r.right - r.left, r.bottom - r.top, ONLY_SIZE)
 }
 
 /// A key by its place on the keyboard, whatever is printed on it.
@@ -235,20 +261,23 @@ priv fn buttons_of(k: Vec<bool>) -> bloodwarden.Buttons {
 }
 
 priv fn Window.touched(mut w: Window, m: Message) needs { Win } {
-    let id = (m.wparam & 0xFFFF).to_u32()
-    let kind: u32 = 0
-    if Win.pointer_type(id, mut kind) == 0 || kind != TOUCH { return }
-    let p = Spot { x: m.lparam.to_i16().to_i32(), y: (m.lparam >> 16).to_i16().to_i32() }
-    let _ = Win.to_client(w.handle, mut p)
-    let pos = bloodwarden.vec2(p.x.to_f32(), p.y.to_f32())
-    let finger = id.to_u64()
+    let finger = m.wparam & 0xFFFF
+    // Windows may already have forgotten what kind of pointer it was by the time it lifts.
     if m.kind == POINTER_UP {
         if w.fingers.find_index({ f => f.id == finger && f.fresh }).is_some() {
             w.brief.push(finger)
         } else {
             w.fingers.retain { f => f.id != finger }
         }
-    } else if m.kind == POINTER_DOWN {
+        return
+    }
+    let kind: u32 = 0
+    if Win.pointer_type(finger.to_u32(), mut kind) == 0 || kind != TOUCH { return }
+    let p = Spot { x: m.lparam.to_i16().to_i32(), y: (m.lparam >> 16).to_i16().to_i32() }
+    let _ = Win.to_client(w.handle, mut p)
+    let pos = bloodwarden.vec2(p.x.to_f32(), p.y.to_f32())
+    if m.kind == POINTER_DOWN {
+        w.fingers.retain { f => f.id != finger }
         w.fingers.push(bloodwarden.Finger { id: finger, pos, fresh: true })
     } else {
         for f in mut w.fingers { if f.id == finger { f.pos = pos } }
