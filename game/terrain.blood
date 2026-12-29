@@ -1,0 +1,64 @@
+//! The planet surface: a periodic height function and the mesh drawn from it.
+namespace bloodwarden
+
+const SEGMENTS: u64 = 640
+const SEGMENT_W: f32 = WORLD_W / 640.0
+/// How far below the surface the ground has faded to black.
+const SOIL: f32 = 150.0
+
+/// Height of the ground at world x. Periodic over `WORLD_W`, so the surface joins up with
+/// itself where the world wraps.
+pub fn height(x: f32) -> f32 {
+    let u = wrap(x) / WORLD_W * TAU
+    GROUND_BASE + 26.0 * std.f32.sin(u * 3.0 + 0.4) + 18.0 * std.f32.sin(u * 7.0 + 1.9) + 16.0 * ridge(u, 11.0, 0.7) + 9.0 * ridge(u, 29.0, 2.3) + 4.0 * std.f32.sin(u * 61.0 + 4.1)
+}
+
+priv fn ridge(u: f32, k: f32, phase: f32) -> f32 { 1.0 - 2.0 * std.f32.sin(u * k + phase).abs() }
+
+/// Height at which a colonist standing at `x` is centred.
+pub fn standing(x: f32) -> f32 { height(x) + 9.0 }
+
+/// The ridge colour drifts between cyan and magenta along the world.
+priv fn ridge_color(x: f32) -> Color {
+    C_CYAN.mix(C_MAGENTA, 0.5 + 0.5 * std.f32.sin(x / WORLD_W * TAU * 2.0))
+}
+
+/// The surface at each segment boundary, worked out once.
+pub struct TerrainMesh {
+    priv heights: Vec<f32>
+    priv colors: Vec<Color>
+}
+
+pub fn TerrainMesh.new() -> TerrainMesh {
+    TerrainMesh {
+        heights: [height(i.to_f32() * SEGMENT_W) for i in 0..SEGMENTS]
+        colors: [ridge_color(i.to_f32() * SEGMENT_W) for i in 0..SEGMENTS]
+    }
+}
+
+/// Draws the part of the surface on screen. In the void phase the planet is gone.
+pub fn draw_terrain(w: World, mesh: TerrainMesh, mut d: DrawList) {
+    if w.game.phase is .Void { return }
+    let deep = rgb(0.001, 0.001, 0.006)
+    let half = w.view.w * 0.5 + 60.0
+    let first = std.f32.floor((w.cam.x - half) / SEGMENT_W).to_i64()
+    let count = (half * 2.0 / SEGMENT_W).to_i64() + 2
+    for k in first..first + count {
+        let n = SEGMENTS.to_i64()
+        let i = (((k % n) + n) % n).to_u64()
+        let j = (i + 1) % SEGMENTS
+        let x0 = k.to_f32() * SEGMENT_W - w.cam.x
+        let x1 = x0 + SEGMENT_W
+        let h0 = mesh.heights[i]
+        let h1 = mesh.heights[j]
+        let r0 = mesh.colors[i]
+        let r1 = mesh.colors[j]
+        // Ground body, fading into darkness.
+        d.quad([vec2(x0, h0), vec2(x1, h1), vec2(x1, h1 - SOIL), vec2(x0, h0 - SOIL)], [soil(r0), soil(r1), deep, deep])
+        d.quad([vec2(x0, h0 - SOIL), vec2(x1, h1 - SOIL), vec2(x1, -2000.0), vec2(x0, -2000.0)], [deep, deep, deep, deep])
+        // Bright ridge line.
+        d.quad([vec2(x0, h0 + 1.6), vec2(x1, h1 + 1.6), vec2(x1, h1 - 1.6), vec2(x0, h0 - 1.6)], [r0, r1, r1, r0])
+    }
+}
+
+priv fn soil(c: Color) -> Color { c.dim(0.018).with_alpha(1.0) }

@@ -1,0 +1,229 @@
+//! Keyboard, gamepad and touch are all folded into one `PlayerInput` that gameplay reads.
+namespace bloodwarden
+
+/// The merged input for this frame.
+@derive(Copy)
+pub struct PlayerInput {
+    /// Movement, each axis in `[-1, 1]`; +y is up.
+    pub mv: Vec2 = Vec2 {}
+    /// Held.
+    pub fire: bool = false
+    pub sprint: bool = false
+    /// Pressed this frame.
+    pub missile: bool = false
+    pub bomb: bool = false
+    pub pause: bool = false
+    /// "Confirm" on menus: fire, enter, a pad face button or a tap.
+    pub start: bool = false
+}
+
+/// The controls of one device (all keyboards together, or one gamepad), as held right now.
+@derive(Copy, Eq)
+pub struct Buttons {
+    pub left: bool = false
+    pub right: bool = false
+    pub up: bool = false
+    pub down: bool = false
+    pub fire: bool = false
+    pub sprint: bool = false
+    pub missile: bool = false
+    pub bomb: bool = false
+    pub pause: bool = false
+    pub enter: bool = false
+}
+
+@derive(Copy)
+pub struct Pad {
+    pub held: Buttons = Buttons {}
+    pub stick: Vec2 = Vec2 {}
+}
+
+/// One finger on the screen, in window pixels from the top left.
+@derive(Copy)
+pub struct Finger {
+    pub id: u64
+    pub pos: Vec2
+    /// It landed since the last frame.
+    pub fresh: bool = false
+}
+
+/// What the platform saw since the last frame.
+pub struct RawInput {
+    /// Drawing area in pixels.
+    pub width: f32 = 1280.0
+    pub height: f32 = 720.0
+    /// Size of a finger-sized unit (a CSS pixel) in window pixels.
+    pub touch_scale: f32 = 1.0
+    pub keys: Buttons = Buttons {}
+    /// Keys that went down since the last frame, even if they are up again.
+    pub tapped: Buttons = Buttons {}
+    pub pads: Vec<Pad> = []
+    pub fingers: Vec<Finger> = []
+}
+
+@derive(Copy)
+pub struct Disc {
+    pub at: Vec2
+    pub r: f32
+}
+
+/// On-screen touch controls, in window pixels (origin top-left).
+@derive(Copy)
+pub struct TouchLayout {
+    pub fire: Disc
+    pub missile: Disc
+    pub bomb: Disc
+    pub sprint: Disc
+    pub pause: Disc
+}
+
+const STICK_RANGE: f32 = 56.0
+
+/// Stick travel in window pixels.
+pub fn stick_range(touch_scale: f32) -> f32 { STICK_RANGE * touch_scale }
+
+/// Button centres and radii in window pixels. They are laid out in finger-sized units, so they
+/// stay thumb-sized whatever resolution the game is drawn at.
+pub fn touch_layout(width: f32, height: f32, touch_scale: f32) -> TouchLayout {
+    let w = width / touch_scale
+    let h = height / touch_scale
+    // Scale the controls down a little on small screens.
+    let s = std.f32.clamp(std.f32.min(w, h) / 420.0, 0.75, 1.3)
+    TouchLayout {
+        fire: disc(w - 84.0 * s, h - 84.0 * s, 58.0 * s, touch_scale)
+        missile: disc(w - 204.0 * s, h - 64.0 * s, 42.0 * s, touch_scale)
+        bomb: disc(w - 72.0 * s, h - 204.0 * s, 42.0 * s, touch_scale)
+        sprint: disc(w - 204.0 * s, h - 184.0 * s, 36.0 * s, touch_scale)
+        pause: disc(w - 36.0, 112.0, 24.0, touch_scale)
+    }
+}
+
+priv fn disc(x: f32, y: f32, r: f32, k: f32) -> Disc { Disc { at: vec2(x * k, y * k), r: r * k } }
+
+/// Slightly generous hit area: thumbs are imprecise.
+pub fn Disc.hit(d: Disc, p: Vec2) -> bool { p.sub(d.at).len() <= d.r * 1.15 }
+
+/// The finger driving the virtual stick.
+@derive(Copy)
+pub struct Stick {
+    pub finger: u64
+    pub origin: Vec2
+    pub at: Vec2
+}
+
+pub struct TouchState {
+    /// Set once the first touch is seen; the on-screen controls are shown from then on.
+    pub used: bool = false
+    pub stick: Option<Stick> = .None
+    pub fire: bool = false
+    pub missile: bool = false
+    pub bomb: bool = false
+    pub sprint: bool = false
+    pub touch_scale: f32 = 1.0
+    /// Last frame's pad buttons, to tell a press from a hold.
+    pub pads: Vec<Buttons> = []
+}
+
+priv fn axis(neg: bool, pos: bool) -> f32 {
+    let lo: f32 = if neg { 1.0 } else { 0.0 }
+    let hi: f32 = if pos { 1.0 } else { 0.0 }
+    hi - lo
+}
+
+priv fn past(v: f32, dead: f32) -> f32 { if v.abs() < dead { 0.0 } else { v } }
+
+pub fn gather_input(mut w: World, raw: RawInput) {
+    let i = PlayerInput {}
+    let k = raw.keys
+    let t = raw.tapped
+    i.mv = vec2(axis(k.left, k.right), axis(k.down, k.up))
+    i.fire = k.fire
+    i.sprint = k.sprint
+    i.missile = t.missile
+    i.bomb = t.bomb
+    i.pause = t.pause
+    i.start = t.fire || t.enter
+
+    // Any connected pad. A pad that was not there last frame had nothing held.
+    for n in 0..raw.pads.len() {
+        let pad = raw.pads[n]
+        let now = pad.held
+        let was = if n < w.touch.pads.len() { w.touch.pads[n] } else { Buttons {} }
+        i.mv.x += past(pad.stick.x, 0.2) + axis(now.left, now.right)
+        i.mv.y += past(pad.stick.y, 0.2) + axis(now.down, now.up)
+        i.fire = i.fire || now.fire
+        i.sprint = i.sprint || now.sprint
+        i.missile = i.missile || now.missile && !was.missile
+        i.bomb = i.bomb || now.bomb && !was.bomb
+        i.pause = i.pause || now.pause && !was.pause
+        i.start = i.start || now.fire && !was.fire || now.pause && !was.pause
+    }
+    w.touch.pads.clear()
+    for pad in raw.pads { w.touch.pads.push(pad.held) }
+
+    gather_touch(mut w.touch, raw, mut i)
+    i.mv = vec2(std.f32.clamp(i.mv.x, -1.0, 1.0), std.f32.clamp(i.mv.y, -1.0, 1.0))
+    w.input = i
+}
+
+priv fn gather_touch(mut ts: TouchState, raw: RawInput, mut i: PlayerInput) {
+    let range = stick_range(raw.touch_scale)
+    let lay = touch_layout(raw.width, raw.height, raw.touch_scale)
+    ts.touch_scale = raw.touch_scale
+    ts.fire = false
+    ts.missile = false
+    ts.bomb = false
+    ts.sprint = false
+
+    for f in raw.fingers {
+        if !f.fresh { continue }
+        ts.used = true
+        if lay.pause.hit(f.pos) {
+            i.pause = true
+        } else if lay.missile.hit(f.pos) {
+            i.missile = true
+            ts.missile = true
+        } else if lay.bomb.hit(f.pos) {
+            i.bomb = true
+            ts.bomb = true
+        } else if !lay.sprint.hit(f.pos) {
+            // SPRINT is held; it is handled with FIRE below.
+            i.start = true
+            // A new touch on the left side of the screen grabs the stick.
+            if ts.stick.is_none() && f.pos.x < raw.width * 0.5 {
+                ts.stick = .Some(Stick { finger: f.id, origin: f.pos, at: f.pos })
+            }
+        }
+    }
+
+    if ts.stick is .Some(held) {
+        let s = held
+        ts.stick = .None
+        for f in raw.fingers {
+            if f.id != s.finger { continue }
+            s.at = f.pos
+            let d = s.at.sub(s.origin)
+            // The stick base follows the thumb once it is dragged past its range.
+            if d.len() > range * 1.6 {
+                s.origin = s.at.sub(d.unit_or_zero().scale(range * 1.6))
+                d = s.at.sub(s.origin)
+            }
+            let v = d.scale(1.0 / range).clamp_len(1.0)
+            i.mv.x += past(v.x, 0.18)
+            i.mv.y -= past(v.y, 0.18)
+            ts.stick = .Some(s)
+        }
+    }
+
+    for f in raw.fingers {
+        if ts.stick is .Some(s) && s.finger == f.id { continue }
+        if lay.fire.hit(f.pos) {
+            i.fire = true
+            ts.fire = true
+        }
+        if lay.sprint.hit(f.pos) {
+            i.sprint = true
+            ts.sprint = true
+        }
+    }
+}

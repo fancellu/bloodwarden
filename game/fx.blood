@@ -1,0 +1,153 @@
+//! Particles, score pop-ups and other purely visual effects.
+namespace bloodwarden
+
+@derive(Copy)
+pub struct Particle {
+    pub pos: Vec2
+    pub vel: Vec2
+    pub life: f32
+    pub max: f32
+    pub size: f32
+    /// Size multiplier reached at the end of life (below 1 shrinks, above 1 grows).
+    pub grow: f32
+    pub color: Color
+    pub drag: f32
+    pub gravity: f32
+}
+
+/// How much of a particle's life is left, from 1 down to 0.
+pub fn Particle.left(p: Particle) -> f32 { p.life / p.max }
+
+@derive(Copy)
+pub struct Popup {
+    pub pos: Vec2
+    pub vel: Vec2 = Vec2 { x: 0.0, y: 46.0 }
+    pub life: f32
+    pub size: f32
+    pub color: Color
+    pub kind: FxKind
+}
+
+pub fn Popup.text(p: Popup) -> str {
+    match p.kind {
+        .Score(pts) => "$pts"
+        .Label(l) => l.text()
+        _ => ""
+    }
+}
+
+@derive(Copy)
+priv struct Spec {
+    life: f32
+    size: f32
+    grow: f32
+    drag: f32 = 0.0
+    gravity: f32 = 0.0
+}
+
+priv fn emit(mut w: World, pos: Vec2, vel: Vec2, color: Color, s: Spec) {
+    w.particles.push(Particle { pos, vel, life: s.life, max: s.life, size: s.size, grow: s.grow, color, drag: s.drag, gravity: s.gravity })
+}
+
+pub fn spawn_fx(mut w: World) {
+    // Under heavy load, drop the cheap decorative effects first.
+    let alive = w.particles.len()
+    let budget = if alive < MAX_PARTICLES { MAX_PARTICLES - alive } else { 0 }
+    let queue = std.mem.replace(mut w.fx, [])
+    for f in queue {
+        match f.kind {
+            .Explosion => {
+                burst(mut w, f, 26, 330.0, 0.75)
+                core_flash(mut w, f, Spec { life: 0.2, size: 48.0, grow: 1.9 }, 0.55)
+                budget -= std.num.min(budget, 26)
+            }
+            .BigExplosion => {
+                burst(mut w, f, 90, 520.0, 1.5)
+                core_flash(mut w, f, Spec { life: 0.45, size: 130.0, grow: 1.9 }, 0.9)
+                budget -= std.num.min(budget, 90)
+            }
+            .Spark => {
+                for _n in 0..5 {
+                    let v = w.rng.dir().scale(w.rng.range(80.0, 260.0))
+                    let life = w.rng.range(0.12, 0.3)
+                    emit(mut w, f.pos, v, f.color, Spec { life, size: 9.0, grow: 0.3, drag: 3.0 })
+                }
+            }
+            .Warp => {
+                // Particles converge on the spawn point.
+                for i in 0u32..22 {
+                    let d = Vec2.from_angle(i.to_f32() / 22.0 * TAU)
+                    let r = w.rng.range(50.0, 80.0)
+                    emit(mut w, f.pos.add(d.scale(r)), d.scale(-r / 0.6), f.color, Spec { life: 0.6, size: 11.0, grow: 0.6 })
+                }
+            }
+            .Rescue => {
+                for i in 0u32..20 {
+                    let d = Vec2.from_angle(i.to_f32() / 20.0 * TAU)
+                    emit(mut w, f.pos, d.scale(230.0), f.color, Spec { life: 0.5, size: 10.0, grow: 0.4, drag: 3.0 })
+                }
+            }
+            .Trail(v) => {
+                if budget <= 200 { continue }
+                let at = f.pos.add(vec2(0.0, w.rng.range(-2.0, 2.0)))
+                let vel = v.add(w.rng.dir().scale(25.0))
+                let life = w.rng.range(0.18, 0.34)
+                emit(mut w, at, vel, f.color, Spec { life, size: 13.0, grow: 0.15, drag: 1.5 })
+                budget -= 1
+            }
+            .Smoke => {
+                if budget <= 100 { continue }
+                let vel = w.rng.dir().scale(18.0)
+                emit(mut w, f.pos, vel, f.color.with_alpha(0.6), Spec { life: 0.4, size: 9.0, grow: 1.8, drag: 1.0 })
+                budget -= 1
+            }
+            .PlanetChunk => {
+                for i in 0u32..7 {
+                    let vx = w.rng.range(-260.0, 260.0)
+                    let vel = vec2(vx, w.rng.range(120.0, 620.0))
+                    let life = w.rng.range(1.2, 2.8)
+                    let size = w.rng.range(10.0, 30.0)
+                    let color = if i % 2 == 0 { f.color } else { C_CYAN }
+                    emit(mut w, f.pos, vel, color, Spec { life, size, grow: 0.3, drag: 0.5, gravity: -240.0 })
+                }
+            }
+            .Score(_) => popup(mut w, f, 1.1, 18.0)
+            .Label(_) => popup(mut w, f, 1.6, 20.0)
+        }
+    }
+}
+
+priv fn popup(mut w: World, f: Fx, life: f32, size: f32) {
+    w.popups.push(Popup { pos: f.pos.add(vec2(0.0, 18.0)), life, size, color: f.color, kind: f.kind })
+}
+
+priv fn burst(mut w: World, f: Fx, n: u32, speed: f32, life: f32) {
+    for i in 0..n {
+        let v = w.rng.dir().scale(w.rng.range(0.15, 1.0) * speed)
+        let color = if i % 3 == 0 { C_WHITE } else { f.color }
+        let t = life * w.rng.range(0.5, 1.0)
+        let size = w.rng.range(8.0, 20.0)
+        emit(mut w, f.pos, v, color, Spec { life: t, size, grow: 0.2, drag: 2.4 })
+    }
+}
+
+/// The quick bright flash at the heart of an explosion.
+priv fn core_flash(mut w: World, f: Fx, s: Spec, alpha: f32) {
+    emit(mut w, f.pos, Vec2 {}, f.color.mix(C_WHITE, 0.5).with_alpha(alpha), s)
+}
+
+pub fn update_particles(mut w: World) {
+    let dt = w.dt
+    for p in mut w.particles {
+        p.life -= dt
+        p.vel = p.vel.scale(std.f32.exp(-p.drag * dt))
+        p.vel.y += p.gravity * dt
+    }
+    w.particles.retain { p => p.life > 0.0 }
+}
+
+pub fn update_popups(mut w: World) {
+    let dt = w.dt
+    for p in mut w.popups { p.life -= dt }
+    w.popups.retain { p => p.life > 0.0 }
+}

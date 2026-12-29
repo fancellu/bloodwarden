@@ -1,0 +1,406 @@
+//! Procedural art: every shape in the game is built here from coloured triangles.
+namespace bloodwarden
+
+@derive(Copy)
+pub struct Point {
+    pub pos: Vec2
+    pub color: Color
+}
+
+/// A list of triangles, three points each.
+pub struct Mesh {
+    pub points: Vec<Point> = []
+}
+
+priv fn Mesh.tri(mut m: Mesh, a: Point, b: Point, c: Point) {
+    m.points.push(a)
+    m.points.push(b)
+    m.points.push(c)
+}
+
+/// Triangle fan around `center`; works for any polygon that is star-shaped from it.
+priv fn Mesh.fan(mut m: Mesh, center: Vec2, pts: [Vec2], cc: Color, ce: Color) {
+    for i in 0..pts.len() {
+        let next = (i + 1) % pts.len()
+        m.tri(Point { pos: center, color: cc }, Point { pos: pts[i], color: ce }, Point { pos: pts[next], color: ce })
+    }
+}
+
+/// Flat-coloured polygon (fan around its centroid).
+priv fn Mesh.poly(mut m: Mesh, pts: [Vec2], c: Color) {
+    let sum = Vec2 {}
+    for p in pts { sum = sum.add(p) }
+    m.fan(sum.scale(1.0 / pts.len().to_f32()), pts, c, c)
+}
+
+priv fn Mesh.quad(mut m: Mesh, p: [Vec2; 4], c: [Color; 4]) {
+    let a = Point { pos: p[0], color: c[0] }
+    let e = Point { pos: p[2], color: c[2] }
+    m.tri(a, Point { pos: p[1], color: c[1] }, e)
+    m.tri(a, e, Point { pos: p[3], color: c[3] })
+}
+
+/// A quad in one colour.
+priv fn Mesh.flat(mut m: Mesh, p: [Vec2; 4], c: Color) { m.quad(p, [c, c, c, c]) }
+
+/// An upright rectangle in one colour.
+priv fn Mesh.bar(mut m: Mesh, x0: f32, y0: f32, x1: f32, y1: f32, c: Color) {
+    m.flat([vec2(x0, y0), vec2(x1, y0), vec2(x1, y1), vec2(x0, y1)], c)
+}
+
+priv fn polar(center: Vec2, a: f32, r: f32) -> Vec2 { center.add(Vec2.from_angle(a).scale(r)) }
+
+/// The angle of corner `i` of `n` around a circle.
+priv fn corner(i: u64, n: u64) -> f32 { i.to_f32() / n.to_f32() * TAU }
+
+priv fn Mesh.circle(mut m: Mesh, center: Vec2, r: f32, n: u64, cc: Color, ce: Color) {
+    let pts: Vec<Vec2> = [polar(center, corner(i, n), r) for i in 0..n]
+    m.fan(center, pts, cc, ce)
+}
+
+/// Regular polygon ring between two radii.
+priv fn Mesh.ring(mut m: Mesh, center: Vec2, r0: f32, r1: f32, n: u64, rot: f32, c0: Color, c1: Color) {
+    for i in 0..n {
+        let a0 = rot + corner(i, n)
+        let a1 = rot + corner(i + 1, n)
+        m.quad([polar(center, a0, r0), polar(center, a0, r1), polar(center, a1, r1), polar(center, a1, r0)], [c0, c1, c1, c0])
+    }
+}
+
+/// Every shape in the game.
+pub struct Art {
+    pub ship: Mesh
+    pub flame: Mesh
+    pub missile: Mesh
+    pub colonist: Mesh
+    /// Two for each `Kind`, normal then elite; see `Art.enemy`.
+    priv enemies: Vec<Mesh>
+    pub mine: Mesh
+    pub shield: Mesh
+    /// Indexed by `Power.index`.
+    priv powers: Vec<Mesh>
+    /// Dashed circle around the ship showing the magnet's reach.
+    pub magnet_ring: Mesh
+    /// A colony dome, indexed by how many colonists are sheltering inside (0 to 2).
+    priv domes: Vec<Mesh>
+}
+
+const KINDS: [Kind; 6] = [.Harvester, .Wraith, .Hive, .Stinger, .Stalker, .Miner]
+
+pub fn Art.new() -> Art {
+    let enemies: Vec<Mesh> = []
+    for k in KINDS {
+        enemies.push(enemy_mesh(k, false))
+        enemies.push(enemy_mesh(k, true))
+    }
+    Art {
+        ship: ship_mesh()
+        flame: flame_mesh()
+        missile: missile_mesh()
+        colonist: colonist_mesh()
+        enemies
+        mine: mine_mesh()
+        shield: shield_mesh()
+        powers: [power_mesh(p) for p in POWERS]
+        magnet_ring: magnet_ring_mesh()
+        domes: [dome_mesh(0), dome_mesh(1), dome_mesh(2)]
+    }
+}
+
+pub fn Art.enemy(a: Art, k: Kind, elite: bool) -> view Mesh {
+    let i: u64 = match k {
+        .Harvester => 0
+        .Wraith => 2
+        .Hive => 4
+        .Stinger => 6
+        .Stalker => 8
+        .Miner => 10
+    }
+    a.enemies[i + if elite { 1 } else { 0 }]
+}
+
+pub fn Art.pickup(a: Art, k: PickupKind) -> view Mesh {
+    match k {
+        .Shield => a.shield
+        .Power(p) => a.powers[p.index()]
+    }
+}
+
+pub fn Art.dome(a: Art, housed: u32) -> view Mesh { a.domes[std.num.min(housed, DOME_CAPACITY).to_u64()] }
+
+priv fn enemy_mesh(k: Kind, elite: bool) -> Mesh {
+    match k {
+        .Harvester => harvester_mesh(elite)
+        .Wraith => wraith_mesh(elite)
+        .Hive => hive_mesh(elite)
+        .Stinger => stinger_mesh(elite)
+        .Stalker => stalker_mesh(elite)
+        .Miner => miner_mesh(elite)
+    }
+}
+
+priv fn ship_mesh() -> Mesh {
+    let m = Mesh {}
+    // Swept wings.
+    m.poly([vec2(2.0, 4.0), vec2(-17.0, 15.0), vec2(-12.0, 4.0)], C_MAGENTA)
+    m.poly([vec2(2.0, -4.0), vec2(-17.0, -15.0), vec2(-12.0, -4.0)], C_MAGENTA)
+    // Hull.
+    m.fan(vec2(-2.0, 0.0), [vec2(24.0, 0.0), vec2(6.0, 5.5), vec2(-10.0, 6.5), vec2(-17.0, 4.0), vec2(-13.0, 0.0), vec2(-17.0, -4.0), vec2(-10.0, -6.5), vec2(6.0, -5.5)], C_WHITE, C_CYAN)
+    // Canopy.
+    m.poly([vec2(12.0, 0.0), vec2(3.0, 3.0), vec2(-3.0, 0.0), vec2(3.0, -3.0)], rgb(0.02, 0.1, 0.3))
+    m
+}
+
+priv fn flame_mesh() -> Mesh {
+    let m = Mesh {}
+    m.fan(vec2(-4.0, 0.0), [vec2(0.0, 3.2), vec2(-26.0, 0.0), vec2(0.0, -3.2)], C_WHITE, C_FLAME.with_alpha(0.0))
+    m.poly([vec2(0.0, 3.2), vec2(-9.0, 0.0), vec2(0.0, -3.2)], C_FLAME)
+    m
+}
+
+priv fn missile_mesh() -> Mesh {
+    let m = Mesh {}
+    m.poly([vec2(9.0, 0.0), vec2(3.0, 2.5), vec2(-7.0, 2.5), vec2(-7.0, -2.5), vec2(3.0, -2.5)], C_WHITE)
+    m.poly([vec2(-4.0, 2.5), vec2(-9.0, 6.0), vec2(-7.0, 2.5)], C_AMBER)
+    m.poly([vec2(-4.0, -2.5), vec2(-9.0, -6.0), vec2(-7.0, -2.5)], C_AMBER)
+    m
+}
+
+priv fn colonist_mesh() -> Mesh {
+    let m = Mesh {}
+    // Helmet with visor.
+    m.circle(vec2(0.0, 7.5), 3.4, 10, C_WHITE, C_PEACH)
+    m.poly([vec2(-2.2, 8.2), vec2(2.2, 8.2), vec2(2.2, 6.6), vec2(-2.2, 6.6)], C_CYAN_DIM)
+    // Suit and legs.
+    m.poly([vec2(-3.2, 4.0), vec2(3.2, 4.0), vec2(2.4, -3.0), vec2(-2.4, -3.0)], C_PEACH)
+    m.poly([vec2(-2.4, -3.0), vec2(-0.4, -3.0), vec2(-1.0, -8.0), vec2(-3.0, -8.0)], C_PEACH.dim(0.6))
+    m.poly([vec2(0.4, -3.0), vec2(2.4, -3.0), vec2(3.0, -8.0), vec2(1.0, -8.0)], C_PEACH.dim(0.6))
+    // Backpack beacon.
+    m.circle(vec2(0.0, 1.2), 1.2, 6, C_WHITE, C_GREEN)
+    m
+}
+
+/// A clawed collector craft: domed top, wide skirt and two grasping arms.
+priv fn harvester_mesh(elite: bool) -> Mesh {
+    let a = if elite { C_RED } else { C_GREEN }
+    let b = if elite { C_RED_DIM } else { C_GREEN_DIM }
+    let m = Mesh {}
+    let dome: Vec<Vec2> = [polar(vec2(0.0, 3.0), i.to_f32() / 8.0 * PI, 9.0) for i in 0u64..9]
+    m.fan(vec2(0.0, 5.0), dome, C_WHITE, a)
+    // Skirt.
+    m.quad([vec2(-16.0, 3.0), vec2(16.0, 3.0), vec2(11.0, -4.0), vec2(-11.0, -4.0)], [a, a, b, b])
+    // Claws.
+    m.poly([vec2(-11.0, -4.0), vec2(-7.0, -4.0), vec2(-12.0, -13.0), vec2(-15.0, -9.0)], a)
+    m.poly([vec2(11.0, -4.0), vec2(7.0, -4.0), vec2(12.0, -13.0), vec2(15.0, -9.0)], a)
+    m.poly([vec2(-12.0, -13.0), vec2(-15.0, -9.0), vec2(-8.0, -15.0)], C_WHITE)
+    m.poly([vec2(12.0, -13.0), vec2(15.0, -9.0), vec2(8.0, -15.0)], C_WHITE)
+    // Running lights.
+    m.circle(vec2(-10.0, -0.5), 1.6, 6, C_WHITE, C_AMBER)
+    m.circle(vec2(0.0, -0.5), 1.6, 6, C_WHITE, C_AMBER)
+    m.circle(vec2(10.0, -0.5), 1.6, 6, C_WHITE, C_AMBER)
+    m
+}
+
+/// A jagged, pulsing star.
+priv fn wraith_mesh(elite: bool) -> Mesh {
+    let a = if elite { C_RED } else { C_MAGENTA }
+    let b = if elite { C_AMBER } else { C_VIOLET }
+    let m = Mesh {}
+    let pts: Vec<Vec2> = []
+    for i in 0u64..16 {
+        let r: f32 = if i % 4 == 0 { 17.0 } else if i % 2 == 0 { 12.0 } else { 5.5 }
+        pts.push(polar(Vec2 {}, corner(i, 16), r))
+    }
+    m.fan(Vec2 {}, pts, C_WHITE, a)
+    m.ring(Vec2 {}, 3.0, 5.0, 8, 0.0, b, b)
+    m.circle(Vec2 {}, 2.4, 8, rgb(0.0, 0.0, 0.0), rgb(0.1, 0.0, 0.1))
+    m
+}
+
+/// A hexagonal pod with a glowing core.
+priv fn hive_mesh(elite: bool) -> Mesh {
+    let a = if elite { C_RED } else { C_AMBER }
+    let b = if elite { C_RED_DIM } else { C_AMBER_DIM }
+    let m = Mesh {}
+    m.ring(Vec2 {}, 13.0, 19.0, 6, 0.0, b, a)
+    m.ring(Vec2 {}, 7.0, 10.0, 6, PI / 6.0, a, b)
+    m.circle(Vec2 {}, 5.0, 6, C_WHITE, a)
+    for i in 0u64..6 { m.circle(polar(Vec2 {}, corner(i, 6), 19.0), 2.4, 6, C_WHITE, a) }
+    m
+}
+
+/// A small dart.
+priv fn stinger_mesh(elite: bool) -> Mesh {
+    let a = if elite { C_RED } else { C_AMBER }
+    let m = Mesh {}
+    m.fan(Vec2 {}, [vec2(8.0, 0.0), vec2(0.0, 4.5), vec2(-8.0, 0.0), vec2(0.0, -4.5)], C_WHITE, a)
+    m.poly([vec2(-4.0, 3.0), vec2(-11.0, 7.0), vec2(-7.0, 0.5)], a)
+    m.poly([vec2(-4.0, -3.0), vec2(-11.0, -7.0), vec2(-7.0, -0.5)], a)
+    m
+}
+
+/// A thin, wide blade with a central eye.
+priv fn stalker_mesh(elite: bool) -> Mesh {
+    let a = if elite { C_RED } else { C_BLUE }
+    let b = if elite { C_AMBER } else { C_CYAN }
+    let m = Mesh {}
+    m.fan(Vec2 {}, [vec2(26.0, 0.0), vec2(8.0, 4.5), vec2(-8.0, 4.5), vec2(-26.0, 0.0), vec2(-8.0, -4.5), vec2(8.0, -4.5)], C_WHITE, a)
+    m.poly([vec2(14.0, 3.0), vec2(22.0, 9.0), vec2(18.0, 1.5)], b)
+    m.poly([vec2(-14.0, 3.0), vec2(-22.0, 9.0), vec2(-18.0, 1.5)], b)
+    m.poly([vec2(14.0, -3.0), vec2(22.0, -9.0), vec2(18.0, -1.5)], b)
+    m.poly([vec2(-14.0, -3.0), vec2(-22.0, -9.0), vec2(-18.0, -1.5)], b)
+    m.circle(Vec2 {}, 2.6, 8, rgb(0.0, 0.0, 0.0), rgb(0.0, 0.05, 0.2))
+    m
+}
+
+/// An armoured minelayer barge with a glowing bay.
+priv fn miner_mesh(elite: bool) -> Mesh {
+    let a = if elite { C_RED } else { C_VIOLET }
+    let b = if elite { C_RED_DIM } else { C_VIOLET_DIM }
+    let m = Mesh {}
+    // Heavy octagonal hull.
+    m.fan(Vec2 {}, [vec2(36.0, 10.0), vec2(22.0, 24.0), vec2(-22.0, 24.0), vec2(-36.0, 10.0), vec2(-36.0, -10.0), vec2(-22.0, -24.0), vec2(22.0, -24.0), vec2(36.0, -10.0)], b, a)
+    // Side sponsons.
+    m.poly([vec2(-24.0, 24.0), vec2(24.0, 24.0), vec2(16.0, 32.0), vec2(-16.0, 32.0)], a)
+    m.poly([vec2(-24.0, -24.0), vec2(24.0, -24.0), vec2(16.0, -32.0), vec2(-16.0, -32.0)], a)
+    // Glowing mine bay in the centre and hazard lights.
+    m.ring(Vec2 {}, 10.0, 16.0, 8, PI / 8.0, a, C_AMBER)
+    m.circle(Vec2 {}, 8.0, 8, C_WHITE, C_FLAME)
+    m.circle(vec2(-26.0, 0.0), 4.0, 6, C_WHITE, C_AMBER)
+    m.circle(vec2(26.0, 0.0), 4.0, 6, C_WHITE, C_AMBER)
+    m
+}
+
+/// A spiked drifting space mine with a glowing hazard core.
+priv fn mine_mesh() -> Mesh {
+    let m = Mesh {}
+    let o = Vec2 {}
+    for i in 0u64..8 {
+        let a = corner(i, 8)
+        m.poly([polar(o, a - 0.24, 6.5), polar(o, a, 12.0), polar(o, a + 0.24, 6.5)], C_AMBER)
+    }
+    m.ring(o, 4.5, 7.5, 8, PI / 8.0, C_VIOLET_DIM, C_VIOLET)
+    m.circle(o, 4.2, 8, C_WHITE, C_RED)
+    m
+}
+
+/// A cyan hexagon with a bright core: a shield waiting to be caught.
+priv fn shield_mesh() -> Mesh {
+    let m = Mesh {}
+    m.ring(Vec2 {}, 7.5, 10.5, 6, PI / 6.0, C_CYAN_DIM, C_CYAN)
+    m.circle(Vec2 {}, 4.5, 6, C_WHITE, C_CYAN)
+    m
+}
+
+/// A powerup waiting to be caught: a coin in the powerup's colour with its own symbol, so the
+/// kinds can be told apart by shape as well as colour.
+priv fn power_mesh(p: Power) -> Mesh {
+    let c = p.color()
+    let m = Mesh {}
+    // The coin: a dark disc with a bright rim.
+    m.circle(Vec2 {}, 14.0, 20, c.dim(0.18), c.dim(0.06))
+    m.ring(Vec2 {}, 12.5, 14.5, 20, 0.0, c, c.dim(0.6))
+    match p {
+        .Speed => {
+            chevron(mut m, -5.0, c)
+            chevron(mut m, 2.0, c)
+        }
+        .Invincible => star(mut m, c)
+        .WideBeam => beams(mut m, c)
+        .SuperSprint => lightning(mut m, c)
+        .TimeWarp => hourglass(mut m, c)
+        .Magnet => horseshoe(mut m, c)
+    }
+    m
+}
+
+priv fn chevron(mut m: Mesh, x: f32, c: Color) {
+    let w = C_WHITE
+    m.quad([vec2(x - 4.0, 7.0), vec2(x - 0.5, 7.0), vec2(x + 5.0, 0.0), vec2(x + 1.5, 0.0)], [c, c, w, w])
+    m.quad([vec2(x + 1.5, 0.0), vec2(x + 5.0, 0.0), vec2(x - 0.5, -7.0), vec2(x - 4.0, -7.0)], [w, w, c, c])
+}
+
+priv fn star(mut m: Mesh, c: Color) {
+    let pts: Vec<Vec2> = [polar(Vec2 {}, PI / 2.0 + i.to_f32() * PI / 5.0, if i % 2 == 0 { 10.5 } else { 4.3 }) for i in 0u64..10]
+    m.fan(Vec2 {}, pts, C_WHITE, c)
+}
+
+/// A thick beam between two thin ones.
+priv fn beams(mut m: Mesh, c: Color) {
+    m.bar(-10.0, -2.8, 10.0, 2.8, c)
+    m.bar(-8.0, -1.2, 8.0, 1.2, C_WHITE)
+    m.bar(-7.0, -7.5, 7.0, -5.5, c)
+    m.bar(-7.0, 5.5, 7.0, 7.5, c)
+}
+
+/// Two triangles whose flat sides overlap in the middle make the zig-zag.
+priv fn lightning(mut m: Mesh, c: Color) {
+    m.fan(vec2(0.5, 2.0), [vec2(5.0, 11.0), vec2(-5.0, -1.5), vec2(2.0, -1.5)], C_WHITE, c)
+    m.fan(vec2(-0.5, -2.0), [vec2(-5.0, -11.0), vec2(5.0, 1.5), vec2(-2.0, 1.5)], C_WHITE, c)
+}
+
+/// Caps, two glass bulbs, sand gathered at the bottom.
+priv fn hourglass(mut m: Mesh, c: Color) {
+    m.bar(-7.5, 7.2, 7.5, 9.8, C_WHITE)
+    m.bar(-7.5, -9.8, 7.5, -7.2, C_WHITE)
+    m.poly([vec2(-6.0, 7.2), vec2(6.0, 7.2), vec2(0.0, 0.0)], c.dim(0.55))
+    m.poly([vec2(-6.0, -7.2), vec2(6.0, -7.2), vec2(0.0, 0.0)], c)
+    m.poly([vec2(-4.5, -7.2), vec2(4.5, -7.2), vec2(0.0, -3.0)], C_WHITE)
+}
+
+/// Open end up, with white pole tips.
+priv fn horseshoe(mut m: Mesh, c: Color) {
+    let at = vec2(0.0, -2.0)
+    for i in 0u64..8 {
+        let a0 = PI + i.to_f32() / 8.0 * PI
+        let a1 = PI + (i + 1).to_f32() / 8.0 * PI
+        m.flat([polar(at, a0, 3.5), polar(at, a0, 8.0), polar(at, a1, 8.0), polar(at, a1, 3.5)], c)
+    }
+    m.bar(-8.0, -2.0, -3.5, 4.0, c)
+    m.bar(3.5, -2.0, 8.0, 4.0, c)
+    m.bar(-8.0, 4.0, -3.5, 8.0, C_WHITE)
+    m.bar(3.5, 4.0, 8.0, 8.0, C_WHITE)
+}
+
+/// A colony dome with `housed` colonists inside. Its origin is at ground level. Each window
+/// lights up for one colonist, and the turret barrel on top glows when the dome is full, so
+/// its state can be read by shape and count rather than colour.
+priv fn dome_mesh(housed: u32) -> Mesh {
+    let m = Mesh {}
+    // Footing, sunk into the ground so that slopes do not leave a gap.
+    let top = C_CYAN_DIM.dim(0.5)
+    let low = C_CYAN_DIM.dim(0.1)
+    m.quad([vec2(-34.0, 3.0), vec2(34.0, 3.0), vec2(30.0, -16.0), vec2(-30.0, -16.0)], [top, top, low, low])
+    // Glass.
+    let base = vec2(0.0, 3.0)
+    let arc: Vec<Vec2> = [polar(base, i.to_f32() / 14.0 * PI, 26.0) for i in 0u64..15]
+    m.fan(base, arc, C_CYAN_DIM.dim(0.35), C_CYAN_DIM.dim(0.12))
+    for i in 0..arc.len() - 1 {
+        let a = arc[i]
+        let b = arc[i + 1]
+        m.flat([a, base.add(a.sub(base).scale(1.07)), base.add(b.sub(base).scale(1.07)), b], C_CYAN)
+    }
+    // Two windows, one lit for each colonist inside.
+    let dark = C_CYAN_DIM.dim(0.3)
+    m.bar(-15.0, 7.0, -7.0, 16.0, if housed > 0 { C_WHITE } else { dark })
+    m.bar(7.0, 7.0, 15.0, 16.0, if housed > 1 { C_WHITE } else { dark })
+    // Turret: a housing and a barrel, lit when the dome is full.
+    let t = if housed >= DOME_CAPACITY { C_AMBER } else { C_CYAN_DIM.dim(0.6) }
+    m.flat([vec2(-6.0, 29.0), vec2(6.0, 29.0), vec2(4.0, 34.0), vec2(-4.0, 34.0)], t)
+    m.bar(-1.8, 34.0, 1.8, 43.0, t)
+    m
+}
+
+/// Dashed circle of radius `MAGNET_REACH`, drawn around the ship while the magnet is on.
+priv fn magnet_ring_mesh() -> Mesh {
+    let dashes: u64 = 40
+    let c = C_RED.dim(0.35)
+    let m = Mesh {}
+    let o = Vec2 {}
+    for i in 0..dashes {
+        let a0 = corner(i, dashes)
+        let a1 = a0 + 0.55 * TAU / dashes.to_f32()
+        m.flat([polar(o, a0, MAGNET_REACH - 1.5), polar(o, a0, MAGNET_REACH + 1.5), polar(o, a1, MAGNET_REACH + 1.5), polar(o, a1, MAGNET_REACH - 1.5)], c)
+    }
+    m
+}

@@ -1,0 +1,250 @@
+//! Developer aid: a scripted self-playing run. The desktop build turns it on with the
+//! `BLOODWARDEN_DEMO` environment variable and saves screenshots as it goes; the tests use it to
+//! play long games. The switches show off one thing each and can be combined where it makes sense.
+namespace bloodwarden
+
+@derive(Copy)
+pub struct Demo {
+    /// Wipe out the colonists mid-run and show the void phase.
+    pub ruin: bool = false
+    /// Line up every enemy type next to an idle ship; with `power`, every pickup instead.
+    pub gallery: bool = false
+    /// Catch three falling colonists, carry them and set them down together.
+    pub carry: bool = false
+    /// Drop each powerup in turn near the ship.
+    pub power: bool = false
+    /// Fill the dome under the ship and send Harvesters at its turret; with `carry`, set the
+    /// colonists caught down at that dome first.
+    pub dome: bool = false
+    /// Send a Miner with a trail of drifting mines past the ship.
+    pub miner: bool = false
+    /// Send Harvesters to grab one colonist on screen and one far away, so flares go up.
+    pub flare: bool = false
+    /// Seconds between screenshots.
+    pub every: f32 = 2.5
+    /// Run length in seconds.
+    pub secs: f32 = 20.0
+    pub shots: u32 = 0
+    pub wiped: bool = false
+    pub last: f32 = 0.0
+}
+
+/// True when it is time for the next screenshot.
+pub fn Demo.shot_due(d: Demo, t: f32) -> bool { t >= 0.9 + d.shots.to_f32() * d.every }
+
+pub fn Demo.over(d: Demo, t: f32) -> bool { t > d.secs }
+
+/// True on the one frame when the clock passes `at`.
+priv fn Demo.crossed(d: Demo, w: World, at: f32) -> bool { d.last < at && w.elapsed() >= at }
+
+priv fn unit(v: f32) -> f32 { std.f32.clamp(v, -1.0, 1.0) }
+
+/// Throttle to fly along `d`.
+priv fn towards(d: Vec2) -> Vec2 { vec2(unit(d.x / 60.0), unit(d.y / 30.0)) }
+
+/// Throttle to hold altitude `y`.
+priv fn hold(w: World, y: f32) -> f32 { unit((y - w.ps.pos.y) / 30.0) }
+
+/// Replaces the player's input with the pilot's.
+pub fn run_demo(mut w: World, mut d: Demo) {
+    let t = w.elapsed()
+    w.input = PlayerInput { start: d.crossed(w, 1.2) }
+    if d.gallery && d.power {
+        // After the wave banner has faded.
+        if d.crossed(w, 7.0) { pickup_gallery(mut w) }
+    } else if d.dome && !d.carry {
+        if d.crossed(w, 3.0) { fill_dome(mut w) }
+        // Hover out of the way, above and to one side.
+        w.input.mv.y = hold(w, 120.0)
+    } else if d.miner {
+        if d.crossed(w, 4.4) { show_miner(mut w) }
+        // Hold steady facing right so the Miner and mines stay framed.
+        w.input.mv.y = hold(w, 20.0)
+    } else if d.flare {
+        if d.crossed(w, 4.4) { show_flares(mut w) }
+        w.input.mv.y = hold(w, 40.0)
+    } else if d.gallery {
+        if d.crossed(w, 3.1) { enemy_gallery(mut w) }
+    } else if t > 1.5 {
+        if d.carry { fly_carry(mut w, d) } else { fly(mut w, d) }
+    }
+    if d.ruin && !d.wiped && t > 7.0 {
+        d.wiped = true
+        w.colonists.clear()
+    }
+    d.last = t
+}
+
+/// A row of every pickup, each named, above an idle ship.
+priv fn pickup_gallery(mut w: World) {
+    for i in 0..POWERS.len() + 1 {
+        let kind: PickupKind = if i == 0 { .Shield } else { .Power(POWERS[i - 1]) }
+        let at = w.ps.pos.add(vec2(w.ps.facing * 240.0 + (i.to_f32() - 3.0) * 160.0, 110.0))
+        let _ = spawn_pickup(mut w, at, kind)
+        w.effect(at.sub(vec2(0.0, 75.0)), kind.color(), .Label(kind.label()))
+    }
+}
+
+/// Two rows of every enemy: normal below, elite above.
+priv fn enemy_gallery(mut w: World) {
+    for i in 0..KINDS.len() {
+        let x = -320.0 + i.to_f32() * 130.0
+        let at = w.ps.pos
+        let _ = spawn_enemy(mut w, KINDS[i], false, at.add(vec2(x, 80.0)), false)
+        let _ = spawn_enemy(mut w, KINDS[i], true, at.add(vec2(x, 150.0)), false)
+    }
+}
+
+priv fn send_harvesters(mut w: World, x: f32) {
+    let _ = spawn_enemy(mut w, .Harvester, false, vec2(x - 330.0, 120.0), true)
+    let _ = spawn_enemy(mut w, .Harvester, false, vec2(x + 300.0, 60.0), true)
+}
+
+/// Fills the dome nearest the ship, then sends Harvesters at it to show the turret.
+priv fn fill_dome(mut w: World) {
+    let best: Option<u64> = .None
+    let best_d: f32 = WORLD_W
+    for i in 0..w.domes.len() {
+        let far = wrap_delta(w.domes[i].pos.x - w.ps.pos.x).abs()
+        if far < best_d {
+            best_d = far
+            best = .Some(i)
+        }
+    }
+    let .Some(n) = best else { return }
+    let room = DOME_CAPACITY
+    for c in mut w.colonists {
+        if room == 0 || !(c.state is .Walking) { continue }
+        c.state = .Sheltered(w.domes[n].id)
+        c.claimed_by = .None
+        room -= 1
+    }
+    w.domes[n].housed = DOME_CAPACITY
+    send_harvesters(mut w, w.domes[n].pos.x)
+}
+
+/// A Miner cruising across the sky with drifting mines behind it.
+priv fn show_miner(mut w: World) {
+    w.enemies.clear()
+    let at = w.ps.pos.add(vec2(320.0, 50.0))
+    let _ = spawn_enemy(mut w, .Miner, false, at, false)
+    w.enemies[0].t = 0.0
+    w.enemies[0].aim = vec2(85.0, at.y)
+    w.enemies[0].timer = 1.5
+    for off in [vec2(-115.0, -15.0), vec2(-190.0, 38.0), vec2(-265.0, -35.0), vec2(-155.0, -85.0), vec2(-85.0, 82.0)] {
+        let vx = w.rng.range(-10.0, 10.0)
+        let drift = vec2(vx, w.rng.range(-10.0, 10.0))
+        let _ = spawn_mine(mut w, at.add(off), drift)
+    }
+}
+
+/// Sends a Harvester to grab a colonist in view and another far across the planet.
+priv fn show_flares(mut w: World) {
+    w.enemies.clear()
+    for x in [wrap(w.ps.pos.x + 260.0), wrap(w.ps.pos.x - 2400.0)] {
+        let .Some(c) = w.colonists.find_index({ c => c.state is .Walking && c.claimed_by.is_none() }) else { return }
+        let feet = vec2(x, standing(x))
+        w.colonists[c].pos = feet
+        let id = spawn_enemy(mut w, .Harvester, false, feet.add(vec2(0.0, 24.0)), false)
+        w.colonists[c].claimed_by = .Some(id)
+        let n = w.enemies.len() - 1
+        w.enemies[n].t = 2.0
+        w.enemies[n].fire_cd = 9.0
+        w.enemies[n].ai = .Descend
+        w.enemies[n].target = .Some(w.colonists[c].id)
+        w.enemies[n].aim = vec2(1.0, 80.0)
+        w.enemies[n].timer = 2.0
+    }
+}
+
+/// The shortest offset from the ship to any of `at`.
+priv fn nearest(w: World, at: Vec<Vec2>) -> Option<Vec2> {
+    let best: Option<Vec2> = .None
+    let best_d: f32 = WORLD_W
+    for p in at {
+        let off = delta(w.ps.pos, p)
+        if off.len() < best_d {
+            best_d = off.len()
+            best = .Some(off)
+        }
+    }
+    best
+}
+
+/// Goes for a nearby falling pickup; otherwise flies at the nearest enemy, then holds station a
+/// little way off and shoots.
+priv fn fly(mut w: World, d: Demo) {
+    let t = w.elapsed()
+    if d.power && w.ps.alive {
+        for i in 0..POWERS.len() {
+            if d.crossed(w, 3.0 + 6.0 * i.to_f32()) {
+                let at = w.ps.pos.add(vec2(0.0, 70.0))
+                let _ = spawn_pickup(mut w, at, .Power(POWERS[i]))
+            }
+        }
+    }
+    let prize = nearest(w, [p.pos for p in w.pickups])
+    if prize is .Some(off) && off.len() < 300.0 {
+        w.input.mv = towards(off)
+    } else if nearest(w, [e.pos for e in w.enemies]) is .Some(off) {
+        let far = off.x.abs()
+        let pull: f32 = if far > 320.0 { 1.0 } else if far < 140.0 { -0.6 } else { 0.2 }
+        w.input.mv = vec2(sign_of(off.x) * pull, unit(off.y / 30.0))
+        // Sprint to close a long gap.
+        w.input.sprint = far > 700.0
+    } else {
+        w.input.mv.x = 1.0
+        w.input.sprint = true
+    }
+    w.input.fire = true
+    w.input.missile = std.f32.fract(t * 1.2) < 0.05
+    w.input.bomb = d.crossed(w, 12.0)
+    // Keeps a finished run going so the game-over and restart paths are exercised too.
+    w.input.start = std.f32.fract(t * 0.5) < 0.02
+}
+
+/// Seconds at which a colonist is knocked loose above the ship.
+const CARRY_DROPS: [f32; 3] = [3.0, 6.0, 9.0]
+const LAST_DROP: f32 = 9.0
+/// Height the ship cruises at while carrying.
+const CARRY_CRUISE_Y: f32 = 150.0
+
+/// No enemies; catch three falling colonists, cruise with them, set them down.
+priv fn fly_carry(mut w: World, d: Demo) {
+    let t = w.elapsed()
+    if !d.dome || t < LAST_DROP + 5.0 { w.enemies.clear() }
+    if w.ps.alive { carry_pilot(mut w, d, t) }
+    // With the dome switch too, Harvesters then arrive to meet the turret.
+    if d.dome && d.crossed(w, LAST_DROP + 6.0) { send_harvesters(mut w, dome_x(1)) }
+}
+
+priv fn carry_pilot(mut w: World, d: Demo, t: f32) {
+    // As if a Harvester carrying the colonist had just been shot near the top of the screen.
+    for at in CARRY_DROPS {
+        if !d.crossed(w, at) { continue }
+        if w.colonists.find_index({ c => c.state is .Walking }) is .Some(i) {
+            w.colonists[i].pos = vec2(w.ps.pos.x + 40.0, TOP_Y - 10.0)
+            start_fall(mut w.colonists[i])
+        }
+    }
+    let cruise = hold(w, CARRY_CRUISE_Y)
+    if nearest(w, [c.pos for c in w.colonists if c.state is .Falling]) is .Some(off) {
+        // Go and catch it.
+        w.input.mv = towards(off)
+    } else if t < LAST_DROP + 2.0 {
+        // Wait at cruising height for the next one.
+        w.input.mv.y = cruise
+    } else if d.dome && t < LAST_DROP + 5.0 {
+        // Straight down beside the dome under the start point, so two go inside.
+        w.input.mv = vec2(unit(wrap_delta(dome_x(1) + 40.0 - w.ps.pos.x) / 60.0), -1.0)
+    } else if d.dome {
+        // Then back up out of the turret's way.
+        w.input.mv.y = cruise
+    } else if t < LAST_DROP + 6.0 {
+        // Cruise at full throttle to show the ship is slower when loaded.
+        w.input.mv = vec2(1.0, cruise)
+    } else {
+        // Dive to set everyone down together.
+        w.input.mv = vec2(0.3, -1.0)
+    }
+}

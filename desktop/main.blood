@@ -1,0 +1,84 @@
+//! Opens the window and runs the game in it.
+//!
+//! Environment variables: `BLOODWARDEN_LITE` leaves out the glow. `BLOODWARDEN_DEMO=folder` makes the
+//! game play itself and save screenshots there; see the README for the switches that go with it.
+namespace bloodwarden.desktop
+
+priv fn on(name: str) -> bool needs { std.sys.Env } { std.sys.Env.var(name).is_some() }
+
+priv fn number(name: str, fallback: f32) -> f32 needs { std.sys.Env } {
+    let .Some(text) = std.sys.Env.var(name) else { return fallback }
+    (std.num.parse_f64(text) ?? fallback.to_f64()).to_f32()
+}
+
+priv fn demo_wanted() -> Option<bloodwarden.Demo> needs { std.sys.Env } {
+    if !on("BLOODWARDEN_DEMO") { return .None }
+    .Some(bloodwarden.Demo {
+        ruin: on("BLOODWARDEN_DEMO_VOID")
+        gallery: on("BLOODWARDEN_DEMO_GALLERY")
+        carry: on("BLOODWARDEN_DEMO_CARRY")
+        power: on("BLOODWARDEN_DEMO_POWER")
+        dome: on("BLOODWARDEN_DEMO_DOME")
+        miner: on("BLOODWARDEN_DEMO_MINER")
+        flare: on("BLOODWARDEN_DEMO_FLARE")
+        secs: number("BLOODWARDEN_DEMO_SECS", 20.0)
+        every: number("BLOODWARDEN_DEMO_EVERY", 2.5)
+    })
+}
+
+/// Saves a screenshot when the demo is due one. Returns false once the demo is over.
+priv fn demo_tick(mut a: bloodwarden.App, width: u32, height: u32) -> bool needs { Gl, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(running) = a.demo else { return true }
+    let d = running
+    let t = a.world.elapsed()
+    if d.shot_due(t) && width > 0 && height > 0 {
+        let name = "shot${bloodwarden.pad_left("${d.shots}", 3, "0")}.png"
+        let folder = std.sys.Env.var("BLOODWARDEN_DEMO") ?? "."
+        std.sys.Fs.write(std.path.join(folder, name), png(width, height, read_window(width, height)))?
+        d.shots += 1
+        a.demo = .Some(d)
+    }
+    !d.over(t)
+}
+
+/// One frame after another until the window is closed.
+priv fn run(mut w: Window) needs { Win, Gl, bloodwarden.Gpu, bloodwarden.Speaker, bloodwarden.Store, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let a = bloodwarden.App.open(demo_wanted())
+    let lite = on("BLOODWARDEN_LITE")
+    let last = std.perf.now_ns()
+    while w.poll() is .Some(raw) {
+        let now = std.perf.now_ns()
+        let dt = (now - last).to_f64() / 1000000000.0
+        last = now
+        a.frame(raw, dt.to_f32(), lite)
+        if !demo_tick(mut a, raw.width.to_u32(), raw.height.to_u32())? { return }
+        let _ = Win.swap(w.dc)
+        // A minimised window has nothing to show, and nothing to wait for either.
+        if raw.width < 1.0 || raw.height < 1.0 { Win.sleep(15) }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.sys.Host } {
+            provide { Win, Gl, Gl3, AudioSys, Voice } {
+                let .Some(w) = Window.open(1280, 720) else { return stop("Windows would not open a window.") }
+                let .Some(gl) = open_gl(w) else { return stop("This game needs a graphics driver with OpenGL 3.3.") }
+                let mixer = Mixer.open()
+                provide { Gpu.OpenGl(gl), Speaker.XAudio(mixer), Store.File } {
+                    try { run(mut w)? } catch { std.sys.IoError { path, .. } => return stop("Could not write $path.") }
+                }
+                0
+            }
+        }
+    }
+}
+
+/// Tells the player why the game cannot run.
+priv fn stop(why: str) -> u8 needs { Win } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(why) catch { std.Malformed { .. } => c"The game could not start." }
+        let _ = Win.message_box(0, text, c"Bloodwarden", 0x10)
+    }
+    1
+}

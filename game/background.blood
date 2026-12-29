@@ -1,0 +1,124 @@
+//! Sky gradient, nebula clouds and a three-layer parallax starfield.
+namespace bloodwarden
+
+@derive(Copy)
+priv struct Nebula {
+    x: f32
+    y: f32
+    size: Vec2
+    planet: Color
+    ruin: Color
+}
+
+@derive(Copy)
+priv struct Star {
+    at: Vec2
+    size: f32
+    color: Color
+    /// Fraction of the camera speed it scrolls at.
+    factor: f32
+}
+
+pub struct Backdrop {
+    priv nebulae: Vec<Nebula>
+    priv stars: Vec<Star>
+}
+
+/// How far the sky has scrolled, and how far it has turned to its void colours.
+@derive(Copy)
+pub struct SkyScroll {
+    priv last: f32 = 0.0
+    priv total: f32 = 0.0
+    /// 0 while the planet stands, easing to 1 in the void phase.
+    pub ruin: f32 = 0.0
+}
+
+/// The sky repeats every `SPAN` units.
+const SPAN: f32 = 3200.0
+const NEBULA_FACTOR: f32 = 0.06
+
+pub fn Backdrop.new(mut rng: Rng) -> Backdrop {
+    let nebulae: Vec<Nebula> = []
+    for i in 0u32..9 {
+        let planet = match i % 3 {
+            0 => rgba(0.25, 0.05, 0.6, 0.085)
+            1 => rgba(0.02, 0.3, 0.6, 0.075)
+            _ => rgba(0.5, 0.05, 0.35, 0.07)
+        }
+        let ruin = match i % 3 {
+            0 => rgba(0.7, 0.05, 0.1, 0.10)
+            1 => rgba(0.6, 0.2, 0.02, 0.09)
+            _ => rgba(0.5, 0.02, 0.3, 0.09)
+        }
+        let wide = rng.range(700.0, 1300.0)
+        let size = vec2(wide, rng.range(320.0, 620.0))
+        let x = i.to_f32() / 9.0 * SPAN + rng.range(-100.0, 100.0)
+        nebulae.push(Nebula { x, y: rng.range(-150.0, 320.0), size, planet, ruin })
+    }
+    // Stars: far layers are dimmer, smaller and slower.
+    let stars: Vec<Star> = []
+    star_layer(mut stars, mut rng, 0.08, 130, 5.0, 0.7)
+    star_layer(mut stars, mut rng, 0.18, 80, 8.0, 1.4)
+    star_layer(mut stars, mut rng, 0.34, 36, 12.0, 2.6)
+    Backdrop { nebulae, stars }
+}
+
+priv fn star_layer(mut out: Vec<Star>, mut rng: Rng, factor: f32, count: u32, size: f32, bright: f32) {
+    for _i in 0..count {
+        let tint = match rng.index(5) {
+            0 => rgb(0.6, 0.8, 1.0)
+            1 => rgb(1.0, 0.7, 0.9)
+            _ => rgb(1.0, 1.0, 1.0)
+        }
+        let color = tint.dim(bright * rng.range(0.5, 1.0))
+        let x = rng.range(0.0, SPAN)
+        let y = rng.range(-380.0, 700.0)
+        out.push(Star { at: vec2(x, y), size: size * rng.range(0.6, 1.0), color, factor })
+    }
+}
+
+/// Tracks the camera as an unwrapped distance, so the parallax never jumps at the seam.
+pub fn scroll_sky(mut w: World) {
+    w.sky.total += wrap_delta(w.cam.x - w.sky.last)
+    w.sky.last = w.cam.x
+    let target: f32 = if w.game.phase is .Void { 1.0 } else { 0.0 }
+    w.sky.ruin += (target - w.sky.ruin) * smooth(1.2, w.dt)
+}
+
+pub fn draw_background(w: World, b: Backdrop, mut d: DrawList) {
+    draw_sky(w, mut d)
+    // A slow constant drift keeps the title screen alive.
+    let travel = w.sky.total + w.elapsed() * 14.0
+    for n in b.nebulae {
+        let x = std.f32.rem_euclid(n.x - travel * NEBULA_FACTOR + SPAN * 0.5, SPAN) - SPAN * 0.5
+        d.glow(vec2(x, n.y), n.size, n.planet.mix(n.ruin, w.sky.ruin))
+    }
+    let half = w.view.w * 0.5 + 20.0
+    for s in b.stars {
+        // Two copies side by side cover the screen as the layer scrolls.
+        let left = std.f32.rem_euclid(-travel * s.factor, SPAN) - SPAN * 0.5 + s.at.x
+        for x in [left - SPAN, left] {
+            if x.abs() < half { d.glow(vec2(x, s.at.y), vec2(s.size, s.size), s.color) }
+        }
+    }
+}
+
+/// Deep blue overhead, a violet haze near the horizon; blood-red in the void.
+priv fn draw_sky(w: World, mut d: DrawList) {
+    let k = w.sky.ruin
+    let top = ruined(rgb(0.0008, 0.0015, 0.008), k)
+    let mid = ruined(rgb(0.003, 0.002, 0.016), k)
+    let low = ruined(rgb(0.018, 0.004, 0.034), k)
+    band(mut d, 1500.0, 0.0, top, mid)
+    band(mut d, 0.0, -340.0, mid, low)
+    band(mut d, -340.0, -1500.0, low, top)
+}
+
+priv fn ruined(c: Color, k: f32) -> Color {
+    rgb(c.r * (1.0 + 1.6 * k), c.g * (1.0 - 0.5 * k), c.b * (1.0 - 0.6 * k))
+}
+
+priv fn band(mut d: DrawList, y0: f32, y1: f32, c0: Color, c1: Color) {
+    let x: f32 = 4000.0
+    d.quad([vec2(-x, y0), vec2(x, y0), vec2(x, y1), vec2(-x, y1)], [c0, c0, c1, c1])
+}

@@ -1,0 +1,7 @@
+/// The whole game: rules, art, sound synthesis, HUD and renderer. It has no host access at all;
+/// `bloodwarden.desktop` and `bloodwarden.web` supply the `Gpu`, `Speaker` and `Store` services.
+Package {
+    name: "bloodwarden"
+    version: "0.1.0"
+    caps: []
+}

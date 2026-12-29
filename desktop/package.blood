@@ -1,0 +1,26 @@
+/// The Windows version: a Win32 window, OpenGL 3.3, XInput pads and XAudio2 sound, called straight
+/// from Blood with no C code.
+Package {
+    name: "bloodwarden.desktop"
+    version: "0.1.0"
+    entry: "bloodwarden.desktop.main"
+    deps: [Dep { name: "bloodwarden" }]
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    ffi: Ffi {
+        symbols: [
+            "@indirect"
+            // user32
+            "RegisterClassExA", "CreateWindowExA", "LoadCursorA", "GetDC", "PeekMessageA", "TranslateMessage", "DispatchMessageA", "IsWindow", "GetClientRect", "AdjustWindowRectExForDpi", "GetForegroundWindow", "GetDpiForSystem", "GetDpiForWindow", "SetProcessDpiAwarenessContext", "GetPointerType", "ScreenToClient", "MessageBoxA"
+            // gdi32
+            "ChoosePixelFormat", "SetPixelFormat", "SwapBuffers"
+            // kernel32
+            "GetModuleHandleA", "GetProcAddress", "GetProcessHeap", "HeapAlloc", "RtlMoveMemory", "Sleep"
+            // opengl32, xinput, xaudio2, ole32
+            "wgl*", "gl*", "XInputGetState", "XAudio2Create", "CoInitializeEx"
+        ]
+        windows: Link {
+            libs: ["user32", "gdi32", "opengl32", "xinput", "xaudio2", "ole32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

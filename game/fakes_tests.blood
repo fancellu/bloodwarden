@@ -1,0 +1,35 @@
+//! Platforms that do nothing, for tests.
+namespace bloodwarden
+
+/// Keeps nothing; the clock stands still.
+pub layer Store.Null: Store {
+    fn read() -> Option<str> { .None }
+    fn write(_text: str) {}
+    fn now() -> u64 { 1_794_787_200 }
+}
+
+/// Accepts everything and draws nothing.
+pub layer Gpu.Null: Gpu {
+    fn program(_vertex: str, _fragment: str) -> u32 { 1 }
+    fn target(_width: u32, _height: u32, _format: u32, _smooth: bool) -> u32 { 2 }
+    fn drop_target(_target: u32) {}
+    fn resolve(_target: u32) {}
+    fn atlas(_size: u32) -> u32 { 3 }
+    fn patch(_atlas: u32, _x: u32, _y: u32, _width: u32, _height: u32, _pixels: [u8]) {}
+    fn table(_size: u32, _texels: [f32]) -> u32 { 4 }
+    fn begin(_target: u32, _width: u32, _height: u32) {}
+    fn begin_smooth(_target: u32, _width: u32, _height: u32) {}
+    fn use_program(_program: u32) {}
+    fn bind(_unit: u32, _texture: u32) {}
+    fn place(_x: f32, _y: f32, _z: f32, _w: f32) {}
+    fn blend(_mode: u32, _k: f32) {}
+    fn draw(_triangles: [Vertex]) {}
+    fn fill() {}
+}
+
+pub layer Speaker.Null: Speaker {
+    fn load(_slot: u32, _samples: [f32]) {}
+    fn play(_slot: u32, _volume: f32) {}
+    fn start_loop(_samples: [f32]) {}
+    fn loop_volume(_volume: f32) {}
+}

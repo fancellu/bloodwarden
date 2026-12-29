@@ -1,0 +1,195 @@
+//! Art, text, sound and the renderer, without a graphics card or speakers.
+namespace bloodwarden
+
+test "every mesh is whole triangles of sensible size" {
+    let a = Art.new()
+    for k in KINDS {
+        for elite in [false, true] {
+            let m = a.enemy(k, elite)
+            assert m.points.len() >= 12 && m.points.len() % 3 == 0
+            for p in m.points { assert p.pos.len() < 40.0 }
+        }
+    }
+    for p in POWERS { assert a.pickup(.Power(p)).points.len() > 120 }
+    // A dome's windows and barrel change with the number inside.
+    assert a.dome(0).points.len() == a.dome(2).points.len()
+    assert a.dome(9).points.len() == a.dome(2).points.len()
+}
+
+test "a mesh is scaled, then turned, then moved" {
+    let m = Mesh { points: [Point { pos: vec2(1.0, 0.0), color: C_RED }] }
+    let d = DrawList {}
+    d.mesh(m, Place { at: vec2(10.0, 20.0), angle: PI / 2.0, scale: vec2(-2.0, 1.0) })
+    assert d.verts[0].pos.sub(vec2(10.0, 18.0)).len() < 0.001
+}
+
+test "the ground is drawn without gaps across the seam" {
+    let mesh = TerrainMesh.new()
+    for x in [0.0f32, 5.0, WORLD_W - 5.0, 4800.0] {
+        let w = World { cam: GameCam { x } }
+        let d = DrawList {}
+        draw_terrain(w, mesh, mut d)
+        let lo: f32 = 0.0
+        let hi: f32 = 0.0
+        for v in d.verts {
+            lo = std.f32.min(lo, v.pos.x)
+            hi = std.f32.max(hi, v.pos.x)
+        }
+        assert lo <= -640.0 && hi >= 640.0
+        // The surface under the camera is the surface the game rules use.
+        let best: f32 = 1000.0
+        for v in d.verts {
+            if v.pos.x.abs() <= 7.5 { best = std.f32.min(best, (v.pos.y - 1.6 - height(x + v.pos.x)).abs()) }
+        }
+        assert best < 0.01
+    }
+}
+
+test "glyphs are solid inside, clear outside and drawn once" {
+    let f = Font.new()
+    let d = DrawList {}
+    let sp = TextSpace { scale: 1.0, up: false, crisp: true }
+    draw_line_of_text(mut d, mut f, sp, "I. I", 0.0, 50.0, 100.0, C_WHITE)
+    // Two shapes, though three characters are drawn.
+    assert f.patches.len() == 2
+    assert d.triangles() == 6
+    let g = f.patches[0].w.to_u64()
+    let h = f.patches[0].h.to_u64()
+    let stem: u8 = f.patches[0].pixels[(h / 2) * g + (g - 1) / 2]
+    let side: u8 = f.patches[0].pixels[(h / 2) * g + 1]
+    assert stem == 255 && side == 0
+    // Capitals are 0.689 em tall and stand on the baseline.
+    let tall = d.verts[2].pos.y - d.verts[0].pos.y
+    assert tall > 70.0 && tall < 74.0
+}
+
+test "every glyph has a clear edge" {
+    let f = Font.new()
+    let d = DrawList {}
+    draw_line_of_text(mut d, mut f, TextSpace { scale: 1.0, up: false, crisp: true }, "WAg@|_", 0.0, 0.0, 31.0, C_WHITE)
+    for p in f.patches {
+        let w = p.w.to_u64()
+        let h = p.h.to_u64()
+        for x in 0..w { assert p.pixels[x] == 0 && p.pixels[(h - 1) * w + x] == 0 }
+        for y in 0..h { assert p.pixels[y * w] == 0 && p.pixels[y * w + w - 1] == 0 }
+    }
+}
+
+test "every printable character can be drawn at any size" {
+    let f = Font.new()
+    let d = DrawList {}
+    let all: str = ""
+    for c in 33u8..127 { all.push(std.text.from_utf8([c])?) }
+    for size in [1.0f32, 7.3, 13.0, 22.0, 92.0, 200.0] {
+        draw_line_of_text(mut d, mut f, TextSpace { scale: 1.0, up: true }, all, 0.0, 0.0, size, C_WHITE)
+    }
+    assert !f.full
+    assert f.patches.len() >= 94 * 5
+    for p in f.patches { assert p.x + p.w <= ATLAS_SIZE && p.y + p.h <= ATLAS_SIZE }
+}
+
+test "a full atlas starts again" {
+    let f = Font.new()
+    let d = DrawList {}
+    for px in 0u32..40 {
+        draw_line_of_text(mut d, mut f, TextSpace { scale: 1.0, up: false, crisp: true }, "WARDEN", 0.0, 0.0, 400.0 + px.to_f32(), C_WHITE)
+    }
+    assert f.full
+    f.begin()
+    assert !f.full && f.patches.is_empty()
+}
+
+test "the readouts line up" {
+    let w = World { state: .Playing }
+    w.game.score = 1250
+    w.game.high = 9999999
+    assert score_text(w) == "SCORE 0001250\nBEST  9999999"
+    w.game.combo = COMBO_STEP
+    w.game.grant_power(.TimeWarp)
+    assert score_text(w) == "SCORE 0001250\nBEST  9999999\nCOMBO x2\nTIME WARP    10"
+    assert status_text(w).ends_with("\nCOLONISTS 0")
+    w.ps.carried = 2
+    for line in status_text(w).split("\n")[1..] { assert line.len() == 31 }
+    assert status_text(w).contains("(x2) CARRYING 2")
+    w.game.phase = .Void
+    w.game.void_waves_left = 2
+    assert status_text(w).ends_with("VOID - 2 WAVES TO REBUILD")
+}
+
+test "the title shows the best score and its date" {
+    let w = World {}
+    assert best_text(w) == ""
+    w.game.high = 4200
+    assert best_text(w) == "BEST 0004200"
+    w.saved.best = .Some(Best { score: 4200, when: 0 })
+    assert best_text(w) == "BEST 0004200 - 01 JAN 1970"
+}
+
+test "every sound is audible, finite and within range" {
+    for s in SOUNDS {
+        let samples = synth(s)
+        assert samples.len() > 500
+        let peak: f32 = 0.0
+        for v in samples { peak = std.f32.max(peak, v.abs()) }
+        assert std.f32.is_finite(peak) && peak > 0.05 && peak <= 1.0
+        // It starts and ends quietly.
+        assert samples[0] == 0.0 && samples[samples.len() - 1].abs() < 0.02
+    }
+}
+
+test "the engine rumble loops without a click" {
+    let t = thrust_loop()
+    assert t.len() == SAMPLE_RATE.to_u64()
+    let biggest: f32 = 0.0
+    for i in 1..t.len() { biggest = std.f32.max(biggest, (t[i] - t[i - 1]).abs()) }
+    assert (t[0] - t[t.len() - 1]).abs() <= biggest
+}
+
+test "the tonemapping table is complete and runs from black to white" {
+    let t = tony_texels()
+    assert t.len() == 24 * 24 * 24 * 4
+    assert t[0] < 0.001 && t[1] < 0.001 && t[2] < 0.001 && t[3] == 1.0
+    assert t[t.len() - 4] > 0.95 && t[t.len() - 2] > 0.95
+}
+
+test "wider blurs count for more" {
+    assert near(bloom_weight(0), 0.22, 0.0001)
+    assert bloom_weight(1) > bloom_weight(0)
+    assert bloom_weight(7) <= 1.0
+}
+
+test "whole frames can be drawn in every state, size and mode" {
+    provide { Gpu.Null, Speaker.Null, Store.Null } {
+        let a = App.open(.Some(Demo { ruin: true }))
+        let raw = RawInput { fingers: [Finger { id: 1, pos: vec2(100.0, 500.0), fresh: true }] }
+        for i in 0u32..900 {
+            if i == 300 {
+                raw.width = 480.0
+                raw.height = 960.0
+            }
+            if i == 600 { a.graphics_lost() }
+            a.frame(raw, 1.0 / 30.0, i % 200 > 100)
+        }
+        assert a.world.game.high > 0
+        assert a.scene.triangles() > 200
+        // An empty window is not drawn to.
+        a.frame(RawInput { width: 0.0, height: 0.0 }, 0.1, false)
+    }
+}
+
+test "the title's light sits exactly behind its letters" {
+    let f = Font.new()
+    let w = World { view: View.fit(1920.0, 1080.0) }
+    let light = DrawList {}
+    let hud = DrawList {}
+    draw_title_glow(w, mut f, mut light)
+    draw_hud(w, mut f, mut hud)
+    // Scene units run from the middle of the screen upwards, HUD units from the top left downwards.
+    for i in 0..light.verts.len() {
+        let a = light.verts[i].pos
+        let b = hud.verts[i].pos
+        // The scene's quads start at their bottom corner where the HUD's start at the top.
+        assert near(a.x + 640.0, b.x, 0.01)
+        assert near(360.0 - a.y, b.y, 0.01)
+    }
+}

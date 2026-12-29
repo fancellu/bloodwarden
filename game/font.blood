@@ -1,0 +1,277 @@
+//! Text: a scanline rasteriser for the embedded outlines, and the atlas its glyphs are kept in.
+//! Glyphs are drawn on demand at the exact pixel size they are shown, so text is always sharp.
+namespace bloodwarden
+
+/// Width of every character, and heights above and below the baseline, in ems.
+const ADVANCE: f32 = 0.6
+const ASCENT: f32 = 0.935
+/// Distance between lines, in ems.
+pub const LINE: f32 = 1.2
+const FIRST: u8 = 32
+const GLYPHS: u64 = 95
+
+pub const ATLAS_SIZE: u32 = 2048
+
+/// Where a glyph sits in the atlas, and relative to the pen on the baseline (y down), in pixels.
+@derive(Copy)
+priv struct GlyphBox {
+    x: u32
+    y: u32
+    w: u32
+    h: u32
+    left: f32
+    top: f32
+}
+
+/// Freshly drawn pixels on their way to the GPU's copy of the atlas.
+pub struct Patch {
+    pub x: u32
+    pub y: u32
+    pub w: u32
+    pub h: u32
+    pub pixels: Vec<u8>
+}
+
+pub struct Font {
+    /// Where each glyph's outline starts in `FONT_DATA`.
+    priv starts: Vec<u64>
+    priv cache: Map<u32, GlyphBox> = []
+    /// The next free spot: glyphs fill rows from the top left.
+    priv x: u32 = 0
+    priv y: u32 = 0
+    priv row: u32 = 0
+    /// The atlas ran out of room; it starts again next frame.
+    priv full: bool = false
+    pub patches: Vec<Patch> = []
+}
+
+pub fn Font.new() -> Font {
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    for _g in 0..GLYPHS {
+        starts.push(at)
+        let contours = FONT_DATA[at]
+        at += 1
+        for _c in 0..contours.to_u64() { at += 1 + FONT_DATA[at].to_u64() * 2 }
+    }
+    Font { starts }
+}
+
+/// Forgets every glyph, for when the GPU has lost its copy or the atlas is full.
+pub fn Font.restart(mut f: Font) {
+    f.cache = []
+    f.patches.clear()
+    f.x = 0
+    f.y = 0
+    f.row = 0
+    f.full = false
+}
+
+/// Call before drawing a frame's text.
+pub fn Font.begin(mut f: Font) { if f.full { f.restart() } }
+
+/// Finds or draws `ch` at `px` pixels to the em. `None` for characters with nothing to draw.
+priv fn Font.glyph(mut f: Font, ch: u8, px: u32) -> Option<GlyphBox> {
+    if ch <= FIRST || ch.to_u64() >= FIRST.to_u64() + GLYPHS { return .None }
+    let key = px * 256 + ch.to_u32()
+    if f.cache.lookup(key) is .Some(b) { return .Some(b) }
+    let lines = outline(f.starts[(ch - FIRST).to_u64()], px.to_f32() / 1000.0)
+    let lo = vec2(1000000.0, 1000000.0)
+    let hi = vec2(-1000000.0, -1000000.0)
+    for s in lines {
+        lo = vec2(std.f32.min(lo.x, s.a.x), std.f32.min(lo.y, s.a.y))
+        hi = vec2(std.f32.max(hi.x, s.a.x), std.f32.max(hi.y, s.a.y))
+    }
+    // A clear edge all round, so that neighbours and older glyphs never show at the borders.
+    let left = std.f32.floor(lo.x) - 1.0
+    let top = std.f32.floor(lo.y) - 1.0
+    let w = (std.f32.ceil(hi.x) - left).to_u32() + 2
+    let h = (std.f32.ceil(hi.y) - top).to_u32() + 1
+    let .Some(spot) = f.reserve(w, h) else { return .None }
+    f.patches.push(Patch { x: spot.0, y: spot.1, w, h, pixels: rasterise(lines, vec2(left, top), w.to_u64(), h.to_u64()) })
+    let b = GlyphBox { x: spot.0, y: spot.1, w, h, left, top }
+    f.cache.insert(key, b)
+    .Some(b)
+}
+
+/// Finds room for `w` x `h` pixels.
+priv fn Font.reserve(mut f: Font, w: u32, h: u32) -> Option<(u32, u32)> {
+    if f.x + w > ATLAS_SIZE {
+        f.x = 0
+        f.y += f.row
+        f.row = 0
+    }
+    if f.y + h > ATLAS_SIZE || w > ATLAS_SIZE {
+        f.full = true
+        return .None
+    }
+    let spot = (f.x, f.y)
+    f.x += w
+    f.row = std.num.max(f.row, h)
+    .Some(spot)
+}
+
+@derive(Copy)
+priv struct Segment {
+    a: Vec2
+    b: Vec2
+}
+
+/// A glyph's outline as straight lines, in pixels with y down.
+priv fn outline(start: u64, scale: f32) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let at = start + 1
+    for _c in 0..FONT_DATA[start].to_u64() {
+        let n = FONT_DATA[at].to_u64()
+        contour(at + 1, n, scale, mut out)
+        at += 1 + n * 2
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Knot {
+    p: Vec2
+    on: bool
+}
+
+priv fn knot(at: u64, i: u64, scale: f32) -> Knot {
+    let x = FONT_DATA[at + i * 2]
+    let y = FONT_DATA[at + i * 2 + 1]
+    Knot { p: vec2((x >> 1).to_f32() * scale, -y.to_f32() * scale), on: x & 1 == 1 }
+}
+
+/// TrueType contour: between two off-curve points there is an implied on-curve one half way.
+priv fn contour(at: u64, n: u64, scale: f32, mut out: Vec<Segment>) {
+    let first = knot(at, 0, scale)
+    let last = knot(at, n - 1, scale)
+    let pen = if first.on { first.p } else if last.on { last.p } else { first.p.lerp(last.p, 0.5) }
+    let begin = pen
+    let control: Option<Vec2> = .None
+    for i in 0..n {
+        let k = knot(at, i, scale)
+        if control is .Some(c) {
+            let end = if k.on { k.p } else { c.lerp(k.p, 0.5) }
+            curve(pen, c, end, mut out)
+            pen = end
+            control = if k.on { .None } else { .Some(k.p) }
+        } else if k.on {
+            out.push(Segment { a: pen, b: k.p })
+            pen = k.p
+        } else {
+            control = .Some(k.p)
+        }
+    }
+    if control is .Some(c) { curve(pen, c, begin, mut out) } else { out.push(Segment { a: pen, b: begin }) }
+}
+
+priv fn curve(a: Vec2, c: Vec2, b: Vec2, mut out: Vec<Segment>) {
+    let steps = std.num.clamp((a.sub(c).len() + c.sub(b).len()).to_u32() / 3 + 2, 2, 24)
+    let p = a
+    for i in 1..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let q = a.lerp(c, t).lerp(c.lerp(b, t), t)
+        out.push(Segment { a: p, b: q })
+        p = q
+    }
+}
+
+/// Coverage of a closed outline, one byte per pixel. Each line adds the signed area it covers to the
+/// pixels it crosses; a running sum along the row then fills the inside.
+priv fn rasterise(lines: Vec<Segment>, origin: Vec2, w: u64, h: u64) -> Vec<u8> {
+    let acc = Vec.filled<f32>(w * h + 2, 0.0)
+    for s in lines { cover(mut acc, w, h, s.a.sub(origin), s.b.sub(origin)) }
+    let out = Vec.with_capacity<u8>(w * h)
+    for y in 0..h {
+        let sum: f32 = 0.0
+        for x in 0..w {
+            sum += acc[y * w + x]
+            out.push((std.f32.min(sum.abs(), 1.0) * 255.0 + 0.5).to_u8())
+        }
+    }
+    out
+}
+
+priv fn cover(mut acc: Vec<f32>, w: u64, h: u64, a: Vec2, b: Vec2) {
+    if a.y == b.y { return }
+    let down = a.y < b.y
+    let p = if down { a } else { b }
+    let q = if down { b } else { a }
+    let sign: f32 = if down { 1.0 } else { -1.0 }
+    let slope = (q.x - p.x) / (q.y - p.y)
+    let x = p.x
+    for y in p.y.to_u64()..std.num.min(h, std.f32.ceil(q.y).to_u64()) {
+        let row = y.to_f32()
+        let dy = std.f32.min(row + 1.0, q.y) - std.f32.max(row, p.y)
+        let next = x + slope * dy
+        // Rounding can leave the outline's leftmost point a hair outside.
+        cover_row(mut acc, y * w, std.f32.max(std.f32.min(x, next), 0.0), std.f32.max(std.f32.max(x, next), 0.0), dy * sign)
+        x = next
+    }
+}
+
+/// Spreads `d`, the height covered in this row, over the pixels from `x0` to `x1`.
+priv fn cover_row(mut acc: Vec<f32>, row: u64, x0: f32, x1: f32, d: f32) {
+    let left = std.f32.floor(x0)
+    let right = std.f32.ceil(x1)
+    let i = row + left.to_u64()
+    let cells = (right - left).to_u64()
+    if cells <= 1 {
+        let mid = 0.5 * (x0 + x1) - left
+        acc[i] += d - d * mid
+        acc[i + 1] += d * mid
+        return
+    }
+    let s = 1.0 / (x1 - x0)
+    let f0 = x0 - left
+    let f1 = x1 - right + 1.0
+    let a0 = 0.5 * s * (1.0 - f0) * (1.0 - f0)
+    let am = 0.5 * s * f1 * f1
+    acc[i] += d * a0
+    if cells == 2 {
+        acc[i + 1] += d * (1.0 - a0 - am)
+    } else {
+        let a1 = s * (1.5 - f0)
+        acc[i + 1] += d * (a1 - a0)
+        for k in 2..cells - 1 { acc[i + k] += d * s }
+        let a2 = a1 + (cells - 3).to_f32() * s
+        acc[i + cells - 1] += d * (1.0 - a2 - am)
+    }
+    acc[i + cells] += d * am
+}
+
+/// How text is measured and placed in one layer.
+@derive(Copy)
+pub struct TextSpace {
+    /// Pixels per unit.
+    pub scale: f32
+    /// The y axis points up (the world) rather than down (the screen).
+    pub up: bool
+    /// Sit on whole pixels, for text that stays put. Text that drifts moves more smoothly without.
+    pub crisp: bool = false
+}
+
+/// Width of one line of text.
+pub fn text_width(chars: u64, size: f32) -> f32 { chars.to_f32() * ADVANCE * size }
+
+/// Draws one line with its left end at `x` and the middle of the line at `y`.
+pub fn draw_line_of_text(mut d: DrawList, mut f: Font, sp: TextSpace, s: str, x: f32, y: f32, size: f32, c: Color) {
+    if c.a <= 0.003 { return }
+    let px = std.num.max(std.f32.round(size * sp.scale).to_u32(), 1)
+    // Work in pixels from the top left, then turn back into units.
+    let flip: f32 = if sp.up { -1.0 } else { 1.0 }
+    let base = y * sp.scale * flip + (ASCENT - LINE * 0.5) * size * sp.scale
+    let step = ADVANCE * size * sp.scale
+    let texel = 1.0 / ATLAS_SIZE.to_f32()
+    for i in 0..s.len() {
+        let .Some(g) = f.glyph(s.byte(i), px) else { continue }
+        let left = snap(x * sp.scale + i.to_f32() * step, sp.crisp) + g.left
+        let top = snap(base, sp.crisp) + g.top
+        let lo = vec2(left / sp.scale, top / sp.scale * flip)
+        let hi = vec2((left + g.w.to_f32()) / sp.scale, (top + g.h.to_f32()) / sp.scale * flip)
+        let uv = vec2(g.x.to_f32() * texel, g.y.to_f32() * texel)
+        d.glyph(lo, hi, uv, uv.add(vec2(g.w.to_f32() * texel, g.h.to_f32() * texel)), c)
+    }
+}
+
+priv fn snap(v: f32, crisp: bool) -> f32 { if crisp { std.f32.round(v) } else { v } }

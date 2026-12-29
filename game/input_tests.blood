@@ -1,0 +1,68 @@
+namespace bloodwarden
+
+test "touch buttons fit on small and large screens" {
+    for size in [vec2(360.0, 640.0), vec2(640.0, 360.0), vec2(1280.0, 720.0), vec2(2560.0, 1440.0)] {
+        let l = touch_layout(size.x, size.y, 1.0)
+        for d in [l.fire, l.missile, l.bomb, l.sprint, l.pause] {
+            assert d.at.x - d.r >= 0.0 && d.at.x + d.r <= size.x
+            assert d.at.y - d.r >= 0.0 && d.at.y + d.r <= size.y
+        }
+        // The action buttons must not overlap each other, even with the generous hit area.
+        let buttons = [l.fire, l.missile, l.bomb, l.sprint]
+        for i in 0..buttons.len() {
+            for j in i + 1..buttons.len() {
+                assert buttons[i].at.sub(buttons[j].at).len() > (buttons[i].r + buttons[j].r) * 1.15
+            }
+        }
+        // Drawing at half resolution leaves the buttons in the same place on screen.
+        let half = touch_layout(size.x * 0.5, size.y * 0.5, 0.5)
+        assert half.bomb.at.scale(2.0).sub(l.bomb.at).len() < 0.01
+        assert near(half.bomb.r * 2.0, l.bomb.r, 0.01)
+    }
+}
+
+test "opposite keys cancel and actions act once per press" {
+    let w = World {}
+    gather_input(mut w, RawInput { keys: Buttons { left: true, right: true, up: true }, tapped: Buttons { missile: true } })
+    assert w.input.mv == vec2(0.0, 1.0)
+    assert w.input.missile
+    gather_input(mut w, RawInput { keys: Buttons { missile: true } })
+    assert !w.input.missile
+}
+
+test "a pad button counts as pressed only when it goes down" {
+    let w = World {}
+    let pad = Pad { held: Buttons { fire: true, pause: true }, stick: vec2(0.1, -0.9) }
+    gather_input(mut w, RawInput { pads: [pad] })
+    assert w.input.fire && w.input.pause && w.input.start
+    // The stick has a dead zone.
+    assert w.input.mv == vec2(0.0, -0.9)
+    gather_input(mut w, RawInput { pads: [pad] })
+    assert w.input.fire && !w.input.pause && !w.input.start
+}
+
+test "a touch on the left steers, and the stick follows a long drag" {
+    let w = World {}
+    gather_input(mut w, RawInput { fingers: [Finger { id: 5, pos: vec2(200.0, 400.0), fresh: true }] })
+    assert w.touch.used && w.input.start
+    gather_input(mut w, RawInput { fingers: [Finger { id: 5, pos: vec2(400.0, 400.0) }] })
+    assert w.input.mv == vec2(1.0, 0.0)
+    let .Some(s) = w.touch.stick else {
+        assert false
+        return
+    }
+    assert near(s.at.sub(s.origin).len(), stick_range(1.0) * 1.6, 0.01)
+    gather_input(mut w, RawInput {})
+    assert w.touch.stick.is_none()
+    assert w.input.mv == Vec2 {}
+}
+
+test "touch buttons act without steering" {
+    let w = World {}
+    let l = touch_layout(1280.0, 720.0, 1.0)
+    gather_input(mut w, RawInput { fingers: [Finger { id: 1, pos: l.bomb.at, fresh: true }, Finger { id: 2, pos: l.sprint.at, fresh: true }] })
+    assert w.input.bomb && w.input.sprint
+    assert !w.input.start && w.touch.stick.is_none()
+    gather_input(mut w, RawInput { fingers: [Finger { id: 1, pos: l.bomb.at }, Finger { id: 2, pos: l.sprint.at }] })
+    assert !w.input.bomb && w.input.sprint
+}

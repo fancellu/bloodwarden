@@ -1,0 +1,252 @@
+//! The scoreboard, wave tables, wrap maths and other pure rules.
+namespace bloodwarden
+
+priv fn near(a: f32, b: f32, slack: f32) -> bool { (a - b).abs() <= slack }
+
+test "wrap keeps x on the cylinder" {
+    assert wrap(0.0) == 0.0
+    assert near(wrap(-1.0), WORLD_W - 1.0, 0.001)
+    assert near(wrap(WORLD_W + 5.0), 5.0, 0.001)
+    assert near(wrap(-3.0 * WORLD_W + 7.0), 7.0, 0.01)
+}
+
+test "wrap_delta takes the short way round" {
+    assert wrap_delta(10.0) == 10.0
+    assert wrap_delta(-10.0) == -10.0
+    // Going from x=50 to x=W-50 is 100 units to the left, not W-100 to the right.
+    assert near(wrap_delta(WORLD_W - 100.0), -100.0, 0.001)
+    assert near(wrap_delta(100.0 - WORLD_W), 100.0, 0.001)
+    for d in [-3.0 * WORLD_W, -0.7 * WORLD_W, 0.3 * WORLD_W, 2.6 * WORLD_W] {
+        let r = wrap_delta(d)
+        assert r >= -WORLD_W * 0.5 && r < WORLD_W * 0.5
+    }
+}
+
+test "rng stays in range" {
+    let r = Rng {}
+    let ok = true
+    for _i in 0..10_000 {
+        let v = r.unit()
+        let u = r.range(-3.0, 5.0)
+        ok = ok && v >= 0.0 && v < 1.0 && u >= -3.0 && u < 5.0 && r.index(7) < 7
+    }
+    assert ok
+}
+
+test "a view shows at least the minimum area at any aspect ratio" {
+    let wide = View.fit(1280.0, 720.0)
+    assert wide.w == 1280.0 && wide.h == 720.0 && wide.scale == 1.0
+    let tall = View.fit(480.0, 960.0)
+    assert tall.w == VIEW_MIN_W && tall.h == 1920.0 && tall.scale == 0.5
+}
+
+test "height is periodic over the world and stays below the play area" {
+    for i in 0u32..200 {
+        let x = i.to_f32() * 48.0
+        assert near(height(x), height(x + WORLD_W), 0.05)
+        assert near(height(x), height(x - WORLD_W), 0.05)
+    }
+    let ok = true
+    for i in 0u32..9600 {
+        let h = height(i.to_f32())
+        ok = ok && h < -180.0 && h > -360.0
+    }
+    assert ok
+}
+
+test "a bonus is awarded once per threshold" {
+    let g = Game {}
+    assert !g.add_score(BONUS_EVERY - 1)
+    assert g.add_score(1)
+    // No ship at the first bonus.
+    assert g.lives == START_LIVES
+    assert g.bombs == START_BOMBS + 1
+    assert !g.add_score(10)
+    assert g.add_score(BONUS_EVERY)
+    // A ship every second bonus.
+    assert g.lives == START_LIVES + 1
+    assert g.bombs == START_BOMBS + 2
+}
+
+test "reset keeps the high score" {
+    let g = Game {}
+    let _ = g.add_score(1234)
+    g.lives = 0
+    g.reset()
+    assert g.score == 0
+    assert g.high == 1234
+    assert g.lives == START_LIVES
+}
+
+test "quick kills raise the multiplier up to the cap" {
+    let g = Game {}
+    assert g.multiplier() == 1
+    for _i in 0..COMBO_STEP - 1 { assert !g.register_kill() }
+    assert g.register_kill()
+    assert g.multiplier() == 2
+    for _i in 0..100 { let _ = g.register_kill() }
+    assert g.multiplier() == COMBO_MAX
+}
+
+test "a combo ends when the window passes" {
+    let g = Game {}
+    for _i in 0..COMBO_STEP { let _ = g.register_kill() }
+    g.tick_combo(COMBO_WINDOW * 0.5)
+    assert g.multiplier() == 2
+    let _ = g.register_kill()
+    g.tick_combo(COMBO_WINDOW * 0.9)
+    // A kill refills the window.
+    assert g.multiplier() == 2
+    g.tick_combo(COMBO_WINDOW * 0.2)
+    assert g.multiplier() == 1
+    assert g.combo == 0
+}
+
+test "being hit or a new game ends the combo" {
+    let g = Game {}
+    for _i in 0..COMBO_STEP * 2 { let _ = g.register_kill() }
+    g.break_combo()
+    assert g.multiplier() == 1
+    for _i in 0..COMBO_STEP { let _ = g.register_kill() }
+    g.reset()
+    assert g.multiplier() == 1
+}
+
+test "shields stop at the maximum and reset with a new game" {
+    let g = Game {}
+    for _i in 0..SHIELD_MAX { assert g.add_shield() }
+    assert !g.add_shield()
+    assert g.shields == SHIELD_MAX
+    g.reset()
+    assert g.shields == 0
+}
+
+test "powers run out, refill and stack" {
+    let g = Game {}
+    assert g.enemy_time_scale() == 1.0
+    g.grant_power(.TimeWarp)
+    g.grant_power(.Speed)
+    assert g.power_on(.TimeWarp) && g.power_on(.Speed)
+    assert g.enemy_time_scale() == TIME_WARP
+    assert !g.tick_powers(POWER_TIME - 1.0)
+    g.grant_power(.Speed)
+    // Time warp runs out; speed was refilled, so it is still running.
+    assert g.tick_powers(2.0)
+    assert !g.power_on(.TimeWarp)
+    assert g.power_on(.Speed)
+    g.clear_powers()
+    assert !g.power_on(.Speed)
+    g.grant_power(.Invincible)
+    g.reset()
+    assert !g.power_on(.Invincible)
+}
+
+test "every power has its own slot" {
+    for i in 0..POWERS.len() { assert POWERS[i].index() == i }
+}
+
+test "waves escalate but stay bounded" {
+    let first = wave_spec(1, .Planet)
+    assert first.harvesters == 6
+    assert first.wraiths == 0 && first.miners == 0 && first.stalkers == 0
+    assert wave_spec(MINER_FROM_WAVE - 1, .Planet).miners == 0
+    assert wave_spec(MINER_FROM_WAVE, .Planet).miners >= 1
+    let prev: u32 = 0
+    for n in 1u32..200 {
+        let planet = wave_spec(n, .Planet).total()
+        let ruin = wave_spec(n, .Void).total()
+        assert planet > 0 && planet <= 26 && ruin > 0 && ruin <= 26
+        // Planet waves never get easier.
+        assert planet >= prev
+        prev = planet
+    }
+}
+
+test "void waves send hunters" {
+    let s = wave_spec(4, .Void)
+    assert s.stalkers >= 1
+    assert s.wraiths > s.harvesters
+}
+
+test "arrivals are sorted and complete" {
+    let spec = wave_spec(7, .Planet)
+    let q = arrivals(spec)
+    assert q.len() == spec.total().to_u64()
+    for i in 1..q.len() { assert q[i - 1].at <= q[i].at }
+}
+
+test "sprint drains while held and refills when released" {
+    let s = sprint_step(1.0, false, true, false, 1.0)
+    assert s.active && !s.locked
+    assert near(s.meter, 1.0 - SPRINT_DRAIN, 0.000001)
+    let r = sprint_step(s.meter, false, false, false, 1.0)
+    assert !r.active
+    assert near(r.meter, s.meter + SPRINT_REFILL, 0.000001)
+    assert sprint_step(1.0, false, false, false, 10.0).meter == 1.0
+}
+
+test "an empty meter locks until partly refilled" {
+    let s = sprint_step(0.1, false, true, false, 1.0)
+    assert s.meter == 0.0 && s.locked
+    // Still locked while held and below the resume level.
+    let held = sprint_step(s.meter, s.locked, true, false, 0.5)
+    assert !held.active && held.locked
+    assert !sprint_step(held.meter, held.locked, true, false, SPRINT_RESUME / SPRINT_REFILL).locked
+}
+
+test "super sprint does not drain and ignores the lock" {
+    let s = sprint_step(0.5, false, true, true, 10.0)
+    assert s.active && !s.locked && s.meter == 0.5
+    let t = sprint_step(0.0, true, true, true, 1.0)
+    assert t.active && !t.locked
+}
+
+test "carrying slows the ship down to a limit" {
+    assert carry_speed(0) == 1.0
+    assert near(carry_speed(2), 1.0 - 2.0 * CARRY_SLOW, 0.000001)
+    assert carry_speed(100) == CARRY_MIN_SPEED
+}
+
+test "speed scales with the wave and is capped" {
+    assert speed_mul(1, false) == 1.0
+    assert speed_mul(5, false) > speed_mul(2, false)
+    assert speed_mul(500, false) <= 1.70001
+    assert speed_mul(3, true) > speed_mul(3, false)
+}
+
+test "Hives and elites drop more often" {
+    assert drop_chance(.Hive, false) > drop_chance(.Harvester, false)
+    assert drop_chance(.Harvester, true) == 2.0 * drop_chance(.Harvester, false)
+    assert power_drop_chance(.Hive, false) > power_drop_chance(.Wraith, false)
+}
+
+test "domes are spread around the world with one at the start" {
+    assert dome_x(DOMES / 2) == WORLD_W * 0.5
+    assert dome_x(1) - dome_x(0) > 4.0 * DOME_RANGE
+}
+
+test "a turret picks the nearest safe Harvester in range" {
+    let from = vec2(1600.0, -200.0)
+    let near_one = Quarry { pos: vec2(1700.0, 0.0) }
+    let far_one = Quarry { pos: vec2(1300.0, 0.0) }
+    let away = Quarry { pos: vec2(1600.0 + DOME_RANGE + 50.0, -200.0) }
+    let risky = Quarry { risky: true, ..near_one }
+    assert turret_target(from, [away]) == .None
+    assert turret_target(from, [far_one, near_one]) == .Some(near_one.pos.sub(from))
+    // One carrying a colonist too high up is left alone.
+    assert turret_target(from, [far_one, risky]) == .Some(far_one.pos.sub(from))
+    assert turret_target(from, [risky]) == .None
+}
+
+test "a turret leads a moving Harvester" {
+    let from = vec2(1600.0, -200.0)
+    let h = Quarry { pos: vec2(1600.0, 100.0), vel: vec2(120.0, 0.0) }
+    let .Some(aim) = turret_target(from, [h]) else {
+        assert false
+        return
+    }
+    // The shot and the Harvester should be in the same place when the shot gets there.
+    let t = aim.len() / TURRET_SHOT_SPEED
+    let miss = from.add(aim).sub(h.pos.add(h.vel.scale(t)))
+    assert aim.x > 0.0 && miss.len() < 3.0
+}

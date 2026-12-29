@@ -1,0 +1,133 @@
+//! What the page calls (`game_*`), and the browser's graphics, sound and storage behind the game's
+//! three services. Everything interesting happens in the `bloodwarden` package.
+namespace bloodwarden.web
+
+pub extern service Page {
+    fn program(vertex: [u8], fragment: [u8]) -> u32 = "js_program"
+    fn target(width: u32, height: u32, format: u32) -> u32 = "js_target"
+    fn drop_target(target: u32) = "js_drop_target"
+    fn atlas(size: u32) -> u32 = "js_atlas"
+    fn patch(atlas: u32, x: u32, y: u32, width: u32, height: u32, pixels: [u8]) = "js_patch"
+    fn table(size: u32, texels: [f32]) -> u32 = "js_table"
+    fn begin(target: u32, width: u32, height: u32) = "js_begin"
+    fn clear() = "js_clear"
+    fn use_program(program: u32) = "js_use_program"
+    fn bind(unit: u32, texture: u32) = "js_bind"
+    fn place(x: f32, y: f32, z: f32, w: f32) = "js_place"
+    fn blend(mode: u32, k: f32) = "js_blend"
+    fn draw(triangles: [bloodwarden.Vertex]) = "js_draw"
+    fn fill() = "js_fill"
+    fn load(slot: u32, samples: [f32]) = "js_load"
+    fn play(slot: u32, volume: f32) = "js_play"
+    fn start_loop(samples: [f32]) = "js_start_loop"
+    fn loop_volume(volume: f32) = "js_loop_volume"
+    /// Copies the saved text into `out` and returns its length; 0 when there is none.
+    fn read(mut out: [u8]) -> u32 = "js_read"
+    fn write(text: [u8]) = "js_write"
+    /// Unix seconds.
+    fn now() -> f64 = "js_now"
+}
+
+pub layer Gpu.WebGl: bloodwarden.Gpu needs { Page } {
+    fn program(vertex: str, fragment: str) -> u32 { Page.program(vertex, fragment) }
+    fn target(width: u32, height: u32, format: u32, _smooth: bool) -> u32 { Page.target(width, height, format) }
+    fn drop_target(target: u32) { Page.drop_target(target) }
+    // Edges are not smoothed in the browser: it costs phones a lot, and the bloom hides most of it.
+    fn resolve(_target: u32) {}
+    fn atlas(size: u32) -> u32 { Page.atlas(size) }
+    fn patch(atlas: u32, x: u32, y: u32, width: u32, height: u32, pixels: [u8]) { Page.patch(atlas, x, y, width, height, pixels) }
+    fn table(size: u32, texels: [f32]) -> u32 { Page.table(size, texels) }
+    fn begin(target: u32, width: u32, height: u32) { Page.begin(target, width, height) }
+    fn begin_smooth(target: u32, width: u32, height: u32) {
+        Page.begin(target, width, height)
+        Page.clear()
+    }
+    fn use_program(program: u32) { Page.use_program(program) }
+    fn bind(unit: u32, texture: u32) { Page.bind(unit, texture) }
+    fn place(x: f32, y: f32, z: f32, w: f32) { Page.place(x, y, z, w) }
+    fn blend(mode: u32, k: f32) { Page.blend(mode, k) }
+    fn draw(triangles: [bloodwarden.Vertex]) { Page.draw(triangles) }
+    fn fill() { Page.fill() }
+}
+
+pub layer Speaker.WebAudio: bloodwarden.Speaker needs { Page } {
+    fn load(slot: u32, samples: [f32]) { Page.load(slot, samples) }
+    fn play(slot: u32, volume: f32) { Page.play(slot, volume) }
+    fn start_loop(samples: [f32]) { Page.start_loop(samples) }
+    fn loop_volume(volume: f32) { Page.loop_volume(volume) }
+}
+
+pub layer Store.LocalStorage: bloodwarden.Store needs { Page } {
+    fn read() -> Option<str> {
+        let text: [u8; 64] = [0; 64]
+        let n = Page.read(mut text).to_u64()
+        if n == 0 || n > 64 { return .None }
+        .Some(std.text.from_utf8_lossy(text[0..n]))
+    }
+    fn write(text: str) { Page.write(text) }
+    fn now() -> u64 { Page.now().to_u64() }
+}
+
+/// Starts the game and returns its handle for the calls below. With `demo` it plays itself.
+@export("game_open")
+pub fn game_open(demo: u32) -> u64 {
+    provide { Page } {
+        provide { Speaker.WebAudio, Store.LocalStorage } {
+            let pilot: Option<bloodwarden.Demo> = if demo != 0 { .Some(bloodwarden.Demo {}) } else { .None }
+            std.hot.box_new(bloodwarden.App.open(pilot))
+        }
+    }
+}
+
+/// Bits for the controls of one device, in the order `host.js` packs them.
+priv fn buttons(bits: u32) -> bloodwarden.Buttons {
+    bloodwarden.Buttons {
+        left: bits & 1 != 0
+        right: bits & 2 != 0
+        up: bits & 4 != 0
+        down: bits & 8 != 0
+        fire: bits & 16 != 0
+        sprint: bits & 32 != 0
+        missile: bits & 64 != 0
+        bomb: bits & 128 != 0
+        pause: bits & 256 != 0
+        enter: bits & 512 != 0
+    }
+}
+
+/// Plays and draws one frame. `pads` holds three numbers for each gamepad: button bits, stick x and
+/// stick y. `fingers` holds four for each touch: id, x, y and whether it is new.
+@export("game_frame")
+pub fn game_frame(game: u64, dt: f32, width: u32, height: u32, touch_scale: f32, lite: u32, keys: u32, tapped: u32, pads: [f32], fingers: [f32]) {
+    let raw = bloodwarden.RawInput {
+        width: width.to_f32()
+        height: height.to_f32()
+        touch_scale
+        keys: buttons(keys)
+        tapped: buttons(tapped)
+    }
+    for i in 0..pads.len() / 3 {
+        let stick = bloodwarden.vec2(pads[i * 3 + 1], pads[i * 3 + 2])
+        raw.pads.push(bloodwarden.Pad { held: buttons(pads[i * 3].to_u32()), stick })
+    }
+    for i in 0..fingers.len() / 4 {
+        let pos = bloodwarden.vec2(fingers[i * 4 + 1], fingers[i * 4 + 2])
+        raw.fingers.push(bloodwarden.Finger { id: fingers[i * 4].to_u64(), pos, fresh: fingers[i * 4 + 3] != 0.0 })
+    }
+    provide { Page } {
+        provide { Gpu.WebGl, Speaker.WebAudio, Store.LocalStorage } {
+            // Gone if an earlier frame stopped half way; the page has already said so.
+            let .Some(a) = std.hot.try_box_take<bloodwarden.App>(game) else { return }
+            a.frame(raw, dt, lite != 0)
+            std.hot.box_put(game, move a)
+        }
+    }
+}
+
+/// The browser threw away everything on the graphics card; it is made again on the next frame.
+@export("game_graphics_lost")
+pub fn game_graphics_lost(game: u64) {
+    let .Some(a) = std.hot.try_box_take<bloodwarden.App>(game) else { return }
+    a.graphics_lost()
+    std.hot.box_put(game, move a)
+}

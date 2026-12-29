@@ -1,0 +1,144 @@
+//! `bloodwarden.Speaker` on XAudio2, which mixes on its own thread.
+namespace bloodwarden.desktop
+
+/// Packed as Windows wants it: 64-bit addresses are split in two so that nothing is padded.
+@repr(C) @derive(Copy)
+priv struct SoundBuffer {
+    flags: u32
+    bytes: u32
+    data_low: u32
+    data_high: u32
+    play_begin: u32 = 0
+    play_length: u32 = 0
+    loop_begin: u32 = 0
+    loop_length: u32 = 0
+    loop_count: u32 = 0
+    context_low: u32 = 0
+    context_high: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct WaveFormat {
+    tag: u16
+    channels: u16
+    rate: u32
+    bytes_per_second: u32
+    block: u16
+    bits: u16
+    extra: u16 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct VoiceState {
+    context_low: u32 = 0
+    context_high: u32 = 0
+    queued: u32 = 0
+    played_low: u32 = 0
+    played_high: u32 = 0
+}
+
+pub extern service AudioSys {
+    fn com_start(reserved: u64, mode: u32) -> i32 = "CoInitializeEx"
+    fn create(mut engine: u64, flags: u32, processor: u32) -> i32 = "XAudio2Create"
+    fn process_heap() -> u64 = "GetProcessHeap"
+    fn alloc(heap: u64, flags: u32, bytes: u64) -> u64 = "HeapAlloc"
+    fn copy(to: u64, @ptr from: [f32], bytes: u64) = "RtlMoveMemory"
+}
+
+/// Methods of the XAudio2 objects, by address. The first argument is the object.
+pub extern service Voice {
+    @indirect fn make_master(f: u64, engine: u64, mut voice: u64, channels: u32, rate: u32, flags: u32, device: u64, effects: u64, category: u32) -> i32
+    @indirect fn make_source(f: u64, engine: u64, mut voice: u64, format: WaveFormat, flags: u32, max_ratio: f32, callback: u64, sends: u64, effects: u64) -> i32
+    @indirect fn start(f: u64, voice: u64, flags: u32, set: u32) -> i32
+    @indirect fn volume(f: u64, voice: u64, level: f32, set: u32) -> i32
+    @indirect fn submit(f: u64, voice: u64, b: SoundBuffer, wma: u64) -> i32
+    @indirect fn state(f: u64, voice: u64, mut s: VoiceState, flags: u32)
+}
+
+/// Most sounds at once.
+const VOICES: u64 = 32
+
+pub struct Mixer {
+    /// One voice per sound playing; the last one is the engine rumble's.
+    voices: Vec<u64> = []
+    set_volume: u64 = 0
+    submit: u64 = 0
+    get_state: u64 = 0
+}
+
+/// Address of method `slot` of a COM object.
+priv fn method(object: u64, slot: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr.from_raw<u64>(object).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(slot)
+}
+
+/// Opens the default speakers. With none, the mixer has no voices and the game is silent.
+pub fn Mixer.open() -> Mixer needs { AudioSys, Voice, std.Unsafe } {
+    let _ = AudioSys.com_start(0, 0)
+    let engine: u64 = 0
+    if AudioSys.create(mut engine, 0, 1) < 0 || engine == 0 { return Mixer {} }
+    let master: u64 = 0
+    // 6 is the "game effects" category.
+    if Voice.make_master(method(engine, 7), engine, mut master, 0, 0, 0, 0, 0, 6) < 0 { return Mixer {} }
+    let rate = bloodwarden.SAMPLE_RATE
+    // 3 is floating point.
+    let format = WaveFormat { tag: 3, channels: 1, rate, bytes_per_second: rate * 4, block: 4, bits: 32 }
+    let voices: Vec<u64> = []
+    for _i in 0..VOICES + 1 {
+        let v: u64 = 0
+        if Voice.make_source(method(engine, 5), engine, mut v, format, 0, 2.0, 0, 0, 0) < 0 { return Mixer {} }
+        let _ = Voice.start(method(v, 19), v, 0, 0)
+        voices.push(v)
+    }
+    let any = voices[0]
+    Mixer { voices, set_volume: method(any, 12), submit: method(any, 21), get_state: method(any, 25) }
+}
+
+/// Copies samples to memory that is never moved or freed, since XAudio2 reads them as it plays.
+priv fn keep(samples: [f32]) -> SoundBuffer needs { AudioSys } {
+    let bytes = samples.len() * 4
+    let at = AudioSys.alloc(AudioSys.process_heap(), 0, bytes)
+    if at == 0 { return SoundBuffer { flags: 0, bytes: 0, data_low: 0, data_high: 0 } }
+    AudioSys.copy(at, samples, bytes)
+    // The flag marks the end of a sound.
+    SoundBuffer { flags: 0x40, bytes: bytes.to_u32(), data_low: at.to_u32(), data_high: (at >> 32).to_u32() }
+}
+
+pub layer Speaker.XAudio(m: view Mixer): bloodwarden.Speaker needs { AudioSys, Voice } {
+    let sounds: std.sync.Mutex<Vec<SoundBuffer>> = std.sync.Mutex.new([])
+
+    fn load(_slot: u32, samples: [f32]) {
+        let b = keep(samples)
+        // They arrive in order, so a sound's place in the list is its slot.
+        sounds.with { mut s => s.push(b) }
+    }
+
+    fn play(slot: u32, volume: f32) {
+        if m.voices.is_empty() { return }
+        let b = sounds.with { mut s => s[slot.to_u64()] }
+        if b.bytes == 0 { return }
+        for v in m.voices[0..VOICES] {
+            let s = VoiceState {}
+            // Leave out counting samples, which is slower.
+            Voice.state(m.get_state, v, mut s, 0x100)
+            if s.queued > 0 { continue }
+            let _ = Voice.volume(m.set_volume, v, volume, 0)
+            let _ = Voice.submit(m.submit, v, b, 0)
+            return
+        }
+    }
+
+    fn start_loop(samples: [f32]) {
+        if m.voices.is_empty() { return }
+        let b = SoundBuffer { loop_count: 255, ..keep(samples) }
+        if b.bytes == 0 { return }
+        let v = m.voices[VOICES]
+        let _ = Voice.volume(m.set_volume, v, 0.0, 0)
+        let _ = Voice.submit(m.submit, v, b, 0)
+    }
+
+    fn loop_volume(volume: f32) {
+        if m.voices.is_empty() { return }
+        let _ = Voice.volume(m.set_volume, m.voices[VOICES], volume, 0)
+    }
+}

@@ -1,0 +1,34 @@
+namespace bloodwarden.desktop
+
+test "the best score is written to the game's own folder and read back" {
+    let env = std.sys.EnvMap.from([("APPDATA", "/users/ada")])?
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, std.sys.Env.Fixed(move env) } {
+        provide { Store.File } {
+            assert bloodwarden.Store.read() == .None
+            bloodwarden.Store.write("4321,7")
+            bloodwarden.Store.write("5000,8")
+            assert bloodwarden.Store.read() == .Some("5000,8")
+        }
+        assert std.sys.Fs.exists("/users/ada/Bloodwarden/best.txt")?
+    }
+}
+
+test "a missing data folder is not an error" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, std.sys.Env.Empty } {
+        provide { Store.File } {
+            bloodwarden.Store.write("1,1")
+            assert bloodwarden.Store.read() == .None
+        }
+    }
+}
+
+test "screenshots are PNG files with the top row first" {
+    // Two rows from the bottom up: red, then blue above it.
+    let file = png(1, 2, [255, 0, 0, 0, 0, 255])
+    assert file[0..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    assert file[12..16] == b"IHDR" && file[19] == 1 && file[23] == 2
+    // The picture data starts after the header chunk, and ends before its checksum and the end chunk.
+    let packed = file[41..file.len() - 16]
+    let rows = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options.default())?
+    assert rows == [0, 0, 0, 255, 0, 255, 0, 0]
+}

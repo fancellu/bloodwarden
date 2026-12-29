@@ -1,0 +1,153 @@
+//! Colony domes: shelters on the surface. Colonists set down beside one go inside, where
+//! Harvesters cannot reach them, and score more. A full dome fires its turret at nearby
+//! Harvesters. Everyone comes back out when the next wave begins.
+namespace bloodwarden
+
+@derive(Copy)
+pub struct Dome {
+    pub id: u64
+    pub pos: Vec2
+    /// Colonists sheltering inside.
+    pub housed: u32 = 0
+    pub fire_cd: f32 = 0.0
+}
+
+pub fn Dome.full(d: Dome) -> bool { d.housed >= DOME_CAPACITY }
+
+@derive(Copy)
+pub struct TurretShot {
+    pub id: u64 = 0
+    pub pos: Vec2
+    pub vel: Vec2 = Vec2 {}
+    pub life: f32 = 1.0
+    pub dead: bool = false
+}
+
+/// Height of the turret's muzzle above the dome's base.
+const MUZZLE: f32 = 43.0
+
+pub fn dome_x(i: u64) -> f32 { (i.to_f32() + 0.5) / DOMES.to_f32() * WORLD_W }
+
+pub fn spawn_dome(mut w: World, x: f32) -> u64 {
+    let id = w.new_id()
+    w.domes.push(Dome { id, pos: vec2(x, height(x)) })
+    id
+}
+
+pub fn spawn_domes(mut w: World) {
+    for i in 0..DOMES { let _ = spawn_dome(mut w, dome_x(i)) }
+}
+
+/// A dome beside the ship with room for more.
+pub fn open_dome(w: World) -> Option<u64> {
+    let x = w.ps.pos.x
+    w.domes.find_index { d => !d.full() && wrap_delta(d.pos.x - x).abs() < DOME_REACH }
+}
+
+/// A Harvester as a turret sees it.
+@derive(Copy)
+pub struct Quarry {
+    pub pos: Vec2
+    pub vel: Vec2 = Vec2 {}
+    /// Carrying a colonist too high to survive the fall, so it is left alone.
+    pub risky: bool = false
+}
+
+/// Where a turret at `from` should shoot: the offset to where the nearest Harvester in range
+/// will be when the shot arrives.
+pub fn turret_target(from: Vec2, harvesters: Vec<Quarry>) -> Option<Vec2> {
+    let best: Option<Quarry> = .None
+    let best_d = DOME_RANGE
+    for h in harvesters {
+        let d = delta(from, h.pos).len()
+        if !h.risky && d < best_d {
+            best_d = d
+            best = .Some(h)
+        }
+    }
+    let .Some(h) = best else { return .None }
+    // Two rounds of "how long will the shot take to get there?" is close enough.
+    let d = delta(from, h.pos)
+    let first = d.add(h.vel.scale(d.len() / TURRET_SHOT_SPEED))
+    .Some(d.add(h.vel.scale(first.len() / TURRET_SHOT_SPEED)))
+}
+
+priv fn harvesters(w: World) -> Vec<Quarry> {
+    // Enemies move slower during a time warp; the turret's shots do not.
+    let warp = w.game.enemy_time_scale()
+    let out: Vec<Quarry> = []
+    for e in w.enemies {
+        if !(e.kind is .Harvester) || e.warp > 0.0 { continue }
+        let id = e.id
+        let carrying = w.colonists.find_index { c => c.state == .Abducted(id) }
+        let drop = e.pos.y - 24.0 - standing(e.pos.x)
+        out.push(Quarry { pos: e.pos, vel: e.vel.scale(warp), risky: carrying.is_some() && drop > SAFE_FALL })
+    }
+    out
+}
+
+/// Full domes shoot at nearby Harvesters.
+pub fn dome_turrets(mut w: World) {
+    for i in 0..w.domes.len() {
+        w.domes[i].fire_cd = std.f32.max(w.domes[i].fire_cd - w.dt, 0.0)
+        let dome = w.domes[i]
+        if !dome.full() || dome.fire_cd > 0.0 { continue }
+        let muzzle = dome.pos.add(vec2(0.0, MUZZLE))
+        let .Some(aim) = turret_target(muzzle, harvesters(w)) else { continue }
+        w.domes[i].fire_cd = DOME_FIRE_EVERY
+        let id = w.new_id()
+        w.turret_shots.push(TurretShot {
+            id
+            pos: muzzle
+            vel: aim.unit_or(vec2(0.0, 1.0)).scale(TURRET_SHOT_SPEED)
+            life: DOME_RANGE / TURRET_SHOT_SPEED * 1.4
+        })
+        w.play(.Turret)
+    }
+}
+
+pub fn update_turret_shots(mut w: World) {
+    for i in 0..w.turret_shots.len() {
+        let s = w.turret_shots[i]
+        s.life -= w.dt
+        let at = s.pos
+        let hit = w.enemies.find_index { e => e.warp <= 0.0 && delta(at, e.pos).len() < e.radius + 6.0 }
+        if hit is .Some(n) {
+            let e = w.enemies[n]
+            w.hurt(e.id, 1)
+            w.effect(e.pos, C_AMBER, .Spark)
+        }
+        s.dead = hit.is_some() || s.life <= 0.0
+        w.turret_shots[i] = s
+    }
+    w.turret_shots.retain { s => !s.dead }
+}
+
+/// When the wave number changes, everyone sheltering walks back out and the domes are empty.
+pub fn empty_domes(mut w: World) {
+    if w.domes_wave == w.game.wave { return }
+    w.domes_wave = w.game.wave
+    let out: u32 = 0
+    for i in 0..w.colonists.len() {
+        let c = w.colonists[i]
+        let .Sheltered(home) = c.state else { continue }
+        c.state = .Walking
+        if w.domes.find_index({ d => d.id == home }) is .Some(n) {
+            // Alternate sides of the dome.
+            let side: f32 = if out % 2 == 0 { -1.0 } else { 1.0 }
+            let x = wrap(w.domes[n].pos.x + side * (40.0 + 6.0 * out.to_f32()))
+            c.pos = vec2(x, standing(x))
+            c.dir = side
+            out += 1
+        }
+        w.colonists[i] = c
+    }
+    for d in mut w.domes { d.housed = 0 }
+}
+
+/// The domes are destroyed with the planet (`run_waves` builds new ones when it is restored).
+pub fn sync_domes_with_planet(mut w: World) {
+    if w.game.phase is .Planet { return }
+    for i in 0..w.domes.len() { w.effect(w.domes[i].pos.add(vec2(0.0, 15.0)), C_CYAN, .Explosion) }
+    w.domes.clear()
+}

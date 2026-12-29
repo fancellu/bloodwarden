@@ -1,0 +1,222 @@
+//! The cylindrical world: everything in play, wrap-around maths, camera and the shared RNG.
+namespace bloodwarden
+
+/// Everything the game knows. Things in play live in one `Vec` per kind and refer to each other
+/// by `id`, which is never reused: looking up an id that is gone finds nothing.
+///
+/// A thing leaves by setting `dead`; the system that did it sweeps the dead away when it ends, so
+/// until then it can still see them.
+pub struct World {
+    // --- Shared state ---
+    pub state: GameState = .Title
+    /// Set by a system to change state; applied at the start of the next frame.
+    pub next_state: Option<GameState> = .None
+    /// Seconds since the program started, and the length of this frame.
+    pub time: f64 = 0.0
+    pub dt: f32 = 0.0
+    pub game: Game = Game {}
+    pub banner: Banner = Banner {}
+    /// Full-screen white flash (0..1), used by the smart bomb and the planet's destruction.
+    pub flash: f32 = 0.0
+    pub cam: GameCam = GameCam {}
+    pub view: View = View {}
+    pub rng: Rng = Rng {}
+    pub ps: PlayerState = PlayerState {}
+    pub input: PlayerInput = PlayerInput {}
+    pub touch: TouchState = TouchState {}
+    pub queue: Vec<Arrival> = []
+    pub sky: SkyScroll = SkyScroll {}
+    pub saved: SavedBest = SavedBest {}
+    /// Wave the domes were last emptied on.
+    pub domes_wave: u32 = 0
+    /// Loudness of the engine rumble.
+    pub thrust: f32 = 0.0
+
+    // --- Things in play ---
+    pub last_id: u64 = 0
+    pub player: Option<Player> = .None
+    pub enemies: Vec<Enemy> = []
+    pub colonists: Vec<Colonist> = []
+    pub domes: Vec<Dome> = []
+    pub bolts: Vec<Bolt> = []
+    pub missiles: Vec<Missile> = []
+    pub shots: Vec<EShot> = []
+    pub mines: Vec<Mine> = []
+    pub turret_shots: Vec<TurretShot> = []
+    pub flares: Vec<Flare> = []
+    pub pickups: Vec<Pickup> = []
+    pub particles: Vec<Particle> = []
+    pub popups: Vec<Popup> = []
+
+    // --- Messages, each drained by its one reader later in the frame ---
+    pub damage: Vec<Damage> = []
+    pub player_hits: u32 = 0
+    pub fx: Vec<Fx> = []
+    pub sfx: Vec<Sfx> = []
+}
+
+/// Camera position on the cylinder plus the current screen-shake amount.
+@derive(Copy)
+pub struct GameCam {
+    pub x: f32 = 0.0
+    pub shake: f32 = 0.0
+    /// This frame's shake, in world units.
+    pub offset: Vec2 = Vec2 {}
+}
+
+/// Size of the visible area in world units (depends on the window's aspect ratio), and how many
+/// window pixels one unit covers.
+@derive(Copy)
+pub struct View {
+    pub w: f32 = 1280.0
+    pub h: f32 = 720.0
+    pub scale: f32 = 1.0
+}
+
+pub fn World.new_id(mut w: World) -> u64 {
+    w.last_id += 1
+    w.last_id
+}
+
+pub fn World.elapsed(w: World) -> f32 { w.time.to_f32() }
+
+pub fn World.playing(w: World) -> bool { w.state is .Playing }
+
+/// The world keeps simulating behind the game-over screen; only the player's own systems and wave
+/// progression stop.
+pub fn World.simulating(w: World) -> bool { w.state is .Playing | .GameOver }
+
+pub fn World.play(mut w: World, s: Sfx) { w.sfx.push(s) }
+
+pub fn World.effect(mut w: World, pos: Vec2, color: Color, kind: FxKind) {
+    w.fx.push(Fx { pos, color, kind })
+}
+
+pub fn World.hurt(mut w: World, enemy: u64, amount: i32) { w.damage.push(Damage { enemy, amount }) }
+
+/// Adds points, with the extra-life sound when they cross a bonus threshold.
+pub fn World.score(mut w: World, pts: u32) {
+    if w.game.add_score(pts) { w.play(.ExtraLife) }
+}
+
+pub fn World.shake_to(mut w: World, amount: f32) { w.cam.shake = std.f32.max(w.cam.shake, amount) }
+
+/// Index of an enemy that is still there.
+pub fn World.enemy_index(w: World, id: u64) -> Option<u64> {
+    w.enemies.find_index { e => e.id == id }
+}
+
+pub fn World.colonist_index(w: World, id: u64) -> Option<u64> {
+    w.colonists.find_index { c => c.id == id }
+}
+
+/// Removes everything that belongs to a single play-through.
+pub fn World.clear_play(mut w: World) {
+    w.player = .None
+    w.enemies.clear()
+    w.colonists.clear()
+    w.domes.clear()
+    w.bolts.clear()
+    w.missiles.clear()
+    w.shots.clear()
+    w.mines.clear()
+    w.turret_shots.clear()
+    w.flares.clear()
+    w.pickups.clear()
+    w.particles.clear()
+    w.popups.clear()
+}
+
+/// Wraps an absolute x coordinate onto the cylinder.
+pub fn wrap(x: f32) -> f32 { std.f32.rem_euclid(x, WORLD_W) }
+
+/// Shortest signed horizontal distance for a raw difference `to - from`.
+pub fn wrap_delta(d: f32) -> f32 { std.f32.rem_euclid(d + WORLD_W * 0.5, WORLD_W) - WORLD_W * 0.5 }
+
+/// Shortest vector from `from` to `to` on the cylinder.
+pub fn delta(from: Vec2, to: Vec2) -> Vec2 { vec2(wrap_delta(to.x - from.x), to.y - from.y) }
+
+/// Frame-rate independent smoothing factor.
+pub fn smooth(rate: f32, dt: f32) -> f32 { 1.0 - std.f32.exp(-rate * dt) }
+
+/// Small deterministic PRNG (xorshift64*).
+@derive(Copy)
+pub struct Rng { pub state: u64 = 0x9E37_79B9_7F4A_7C15 }
+
+pub fn Rng.next_u32(mut r: Rng) -> u32 {
+    let x = r.state
+    x ^= x >> 12
+    x ^= x << 25
+    x ^= x >> 27
+    r.state = x
+    (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32).to_u32()
+}
+
+/// Uniform in `[0, 1)`.
+pub fn Rng.unit(mut r: Rng) -> f32 { (r.next_u32() >> 8).to_f32() / 16777216.0 }
+
+pub fn Rng.range(mut r: Rng, a: f32, b: f32) -> f32 { a + (b - a) * r.unit() }
+
+pub fn Rng.sign(mut r: Rng) -> f32 { if r.next_u32() & 1 == 0 { 1.0 } else { -1.0 } }
+
+pub fn Rng.index(mut r: Rng, n: u64) -> u64 { r.next_u32().to_u64() % std.num.max(n, 1) }
+
+/// Random unit vector.
+pub fn Rng.dir(mut r: Rng) -> Vec2 { Vec2.from_angle(r.range(0.0, TAU)) }
+
+/// Fits the visible area to a window of `width` x `height` pixels.
+pub fn View.fit(width: f32, height: f32) -> View {
+    let w = std.f32.max(width, 1.0)
+    let h = std.f32.max(height, 1.0)
+    let aspect = w / h
+    if aspect >= VIEW_MIN_W / VIEW_MIN_H {
+        View { h: VIEW_MIN_H, w: VIEW_MIN_H * aspect, scale: h / VIEW_MIN_H }
+    } else {
+        View { w: VIEW_MIN_W, h: VIEW_MIN_W / aspect, scale: w / VIEW_MIN_W }
+    }
+}
+
+@inline
+priv fn moved(p: Vec2, v: Vec2, dt: f32) -> Vec2 { vec2(wrap(p.x + v.x * dt), p.y + v.y * dt) }
+
+/// Moves everything that has a velocity and keeps it on the cylinder. Enemies and their shots
+/// move slower during a time warp.
+pub fn integrate(mut w: World) {
+    let dt = w.dt
+    let slow = dt * w.game.enemy_time_scale()
+    if w.player is .Some(p) {
+        let ship = p
+        ship.pos = moved(p.pos, p.vel, dt)
+        w.player = .Some(ship)
+    }
+    for e in mut w.enemies { e.pos = moved(e.pos, e.vel, slow) }
+    for s in mut w.shots { s.pos = moved(s.pos, s.vel, slow) }
+    for b in mut w.bolts { b.pos = moved(b.pos, b.vel, dt) }
+    for m in mut w.missiles { m.pos = moved(m.pos, m.vel, dt) }
+    for m in mut w.mines { m.pos = moved(m.pos, m.vel, dt) }
+    for s in mut w.turret_shots { s.pos = moved(s.pos, s.vel, dt) }
+    for f in mut w.flares { f.pos = moved(f.pos, f.vel, dt) }
+    for p in mut w.pickups { p.pos = moved(p.pos, p.vel, dt) }
+    for p in mut w.particles { p.pos = moved(p.pos, p.vel, dt) }
+    for p in mut w.popups { p.pos = moved(p.pos, p.vel, dt) }
+}
+
+/// The camera looks ahead of the ship in the direction it is facing.
+pub fn camera_follow(mut w: World) {
+    // Leading by velocity as well cancels the smoothing lag at full speed.
+    let lead = w.ps.facing * w.view.w * 0.2 + w.ps.vel.x * 0.28
+    let d = wrap_delta(w.ps.pos.x + lead - w.cam.x)
+    w.cam.x = wrap(w.cam.x + d * smooth(3.2, w.dt))
+    // Never let the ship leave the screen, however fast it is going.
+    let off = wrap_delta(w.ps.pos.x - w.cam.x)
+    let limit = w.view.w * 0.36
+    if off.abs() > limit { w.cam.x = wrap(w.cam.x + off - limit * sign_of(off)) }
+}
+
+pub fn camera_shake(mut w: World) {
+    w.cam.shake = std.f32.max(w.cam.shake - w.dt * 1.8 * (0.4 + w.cam.shake), 0.0)
+    let amp = std.f32.min(w.cam.shake, 1.5) * 14.0
+    let x = w.rng.range(-1.0, 1.0) * amp
+    let y = w.rng.range(-1.0, 1.0) * amp
+    w.cam.offset = vec2(x, y)
+}

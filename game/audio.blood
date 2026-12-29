@@ -1,0 +1,227 @@
+//! Sound effects are synthesised at startup, so the game ships without any audio files. The platform
+//! gets finished recordings and plays them on its own thread: a slow frame can delay the start of a
+//! sound but can never break one up.
+namespace bloodwarden
+
+/// Somewhere to play sounds. Samples are mono, `SAMPLE_RATE` a second, from -1 to 1.
+pub service Speaker {
+    /// Keeps a recording to play later as `slot`.
+    fn load(slot: u32, samples: [f32])
+    fn play(slot: u32, volume: f32)
+    /// Starts looping a recording for ever, silent until `loop_volume`.
+    fn start_loop(samples: [f32])
+    fn loop_volume(volume: f32)
+}
+
+pub const SAMPLE_RATE: u32 = 22_050
+
+const RATE: f32 = 22050.0
+
+pub const SOUNDS: [Sfx; 24] = [.Laser, .Missile, .Hit, .ExplodeSmall, .ExplodeBig, .Alarm, .Rescue, .Landed, .ColonistLost, .Mutate, .Bomb, .StalkerWarn, .PlayerDie, .WaveStart, .Blip, .ExtraLife, .EnemyShot, .PlanetLost, .ShieldUp, .ShieldHit, .Sprint, .PowerUp, .PowerDown, .Turret]
+
+/// Synthesises every sound and hands it over.
+pub fn load_sounds() needs { Speaker } {
+    for i in 0..SOUNDS.len() { Speaker.load(i.to_u32(), synth(SOUNDS[i])) }
+    Speaker.start_loop(thrust_loop())
+}
+
+/// Plays this frame's sounds and sets the engine rumble.
+pub fn play_sounds(mut w: World) needs { Speaker } {
+    for s in take_sounds(mut w) {
+        for i in 0..SOUNDS.len() { if SOUNDS[i] == s { Speaker.play(i.to_u32(), volume(s)) } }
+    }
+    Speaker.loop_volume(w.thrust)
+}
+
+priv fn volume(s: Sfx) -> f32 {
+    match s {
+        .Laser => 0.22
+        .Hit | .Turret => 0.3
+        .EnemyShot => 0.25
+        .Missile => 0.45
+        .Alarm | .StalkerWarn => 0.4
+        .Blip => 0.35
+        .Bomb | .PlayerDie | .PlanetLost | .ExplodeBig => 0.8
+        _ => 0.5
+    }
+}
+
+// --- Synth building blocks ---------------------------------------------------------------------
+
+/// An oscillator's phase, in `[0, 1)`. Each call moves it on by one sample.
+@derive(Copy)
+priv struct Osc { phase: f32 = 0.0 }
+
+priv fn Osc.step(mut o: Osc, freq: f32) -> f32 {
+    o.phase = std.f32.fract(o.phase + freq / RATE)
+    o.phase
+}
+
+priv fn Osc.sine(mut o: Osc, f: f32) -> f32 { std.f32.sin(o.step(f) * TAU) }
+
+priv fn Osc.saw(mut o: Osc, f: f32) -> f32 { o.step(f) * 2.0 - 1.0 }
+
+priv fn Osc.square(mut o: Osc, f: f32) -> f32 { if o.step(f) < 0.5 { 1.0 } else { -1.0 } }
+
+priv fn Osc.tri(mut o: Osc, f: f32) -> f32 { (o.step(f) * 4.0 - 2.0).abs() - 1.0 }
+
+@derive(Copy)
+priv struct Noise {
+    seed: u32
+    lp: f32 = 0.0
+}
+
+priv fn Noise.white(mut n: Noise) -> f32 {
+    n.seed = n.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
+    (n.seed >> 8).to_f32() / 8388608.0 - 1.0
+}
+
+/// White noise through a one-pole low-pass; `k` in `(0, 1]`, smaller is darker.
+priv fn Noise.low(mut n: Noise, k: f32) -> f32 {
+    let x = n.white()
+    n.lp += (x - n.lp) * k
+    n.lp
+}
+
+/// Everything a sound can use: a few oscillators and a noise source.
+@derive(Copy)
+priv struct Rig {
+    a: Osc = Osc {}
+    b: Osc = Osc {}
+    c: Osc = Osc {}
+    n: Noise = Noise { seed: 1 }
+}
+
+/// `(1 - u)` to a power: the usual way for a sound to die away.
+priv fn fall(u: f32, power: f32) -> f32 { std.f32.pow(1.0 - u, power) }
+
+priv fn limit(v: f32) -> f32 { std.f32.clamp(v, -1.0, 1.0) }
+
+/// Renders `dur` seconds; `f` gets the rig, the time in seconds and the progress in `[0, 1]`.
+priv fn render(dur: f32, seed: u32, f: (mut Rig, f32, f32) -> f32) -> Vec<f32> {
+    let n = (dur * RATE).to_u64()
+    let total = n.to_f32()
+    let rig = Rig { n: Noise { seed } }
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let u = i.to_f32() / total
+        // Short fades at both ends avoid clicks.
+        let edge = std.f32.min(u * total / 60.0, 1.0) * std.f32.min((1.0 - u) * total / 200.0, 1.0)
+        out.push(f(mut rig, i.to_f32() / RATE, u) * edge)
+    }
+    out
+}
+
+/// A sequence of short notes.
+priv fn arpeggio(notes: [f32], note_len: f32, square_mix: f32) -> Vec<f32> {
+    render(notes.len().to_f32() * note_len, 1) { r, t, _u =>
+        let i = std.num.min((t / note_len).to_u64(), notes.len() - 1)
+        let local = (t - i.to_f32() * note_len) / note_len
+        // Rounding can put the last sample a hair past the end of its note.
+        let env = fall(std.f32.min(local, 1.0), 1.5)
+        (r.a.sine(notes[i]) * (1.0 - square_mix) + r.b.square(notes[i]) * square_mix * 0.5) * env * 0.6
+    }
+}
+
+priv fn explosion(dur: f32, depth: f32, seed: u32) -> Vec<f32> {
+    render(dur, seed) { r, _t, u =>
+        let rumble = r.n.low(lerp(0.55, 0.03, std.f32.sqrt(u))) * 1.6
+        let thump = r.a.sine(lerp(140.0 * depth, 35.0 * depth, u)) * fall(u, 3.0)
+        limit((rumble + thump * 0.9) * fall(u, 2.2)) * 0.9
+    }
+}
+
+/// Fades in over the first `1 / rate` of a sound.
+priv fn rise(u: f32, rate: f32) -> f32 { std.f32.min(u * rate, 1.0) }
+
+pub fn synth(s: Sfx) -> Vec<f32> {
+    match s {
+        .Laser => render(0.17, 1) { r, _t, u =>
+            let f = lerp(2100.0, 260.0, std.f32.pow(u, 0.6))
+            (r.a.square(f) * 0.35 + r.b.saw(f * 1.01) * 0.4) * fall(u, 1.4)
+        }
+        .Missile => render(0.55, 7) { r, _t, u =>
+            let hiss = r.n.low(lerp(0.12, 0.6, u)) * 0.9
+            (hiss + r.a.saw(lerp(160.0, 520.0, u)) * 0.25) * fall(u, 0.8) * 0.8
+        }
+        .Hit => render(0.07, 3) { r, _t, u =>
+            (r.a.square(lerp(1100.0, 500.0, u)) * 0.3 + r.n.white() * 0.3) * (1.0 - u)
+        }
+        .ExplodeSmall => explosion(0.45, 1.0, 11)
+        .ExplodeBig => explosion(1.1, 0.7, 23)
+        .Alarm => render(0.62, 1) { r, t, u =>
+            r.a.square(if even_tick(t, 9.0) { 960.0 } else { 720.0 }) * 0.28 * (1.0 - u * 0.5)
+        }
+        .Rescue => arpeggio([660.0, 880.0, 1320.0, 1760.0], 0.075, 0.2)
+        .Landed => arpeggio([523.0, 784.0, 1047.0], 0.09, 0.0)
+        .ColonistLost => render(0.55, 1) { r, t, u =>
+            r.a.tri(lerp(760.0, 140.0, u) * (1.0 + 0.06 * std.f32.sin(t * 38.0))) * 0.7 * fall(u, 0.7)
+        }
+        .Mutate => render(0.75, 1) { r, _t, u =>
+            let wobble = r.b.sine(lerp(40.0, 190.0, u))
+            let f = lerp(110.0, 520.0, u * u) * (1.0 + wobble * 0.5)
+            r.a.saw(std.f32.max(f, 20.0)) * 0.55 * rise(u, 6.0) * fall(u, 0.5)
+        }
+        .Bomb => render(1.5, 99) { r, _t, u =>
+            let roar = r.n.low(lerp(0.7, 0.04, std.f32.pow(u, 0.4))) * 1.5
+            let boom = r.a.sine(lerp(90.0, 28.0, u)) * 0.9
+            let ring = r.b.sine(lerp(300.0, 2400.0, u)) * 0.12 * (1.0 - u)
+            limit((roar + boom) * rise(u, 10.0) * fall(u, 1.6) + ring) * 0.95
+        }
+        .StalkerWarn => render(0.5, 1) { r, t, u =>
+            r.a.tri(if even_tick(t, 22.0) { 1250.0 } else { 1650.0 }) * 0.5 * (1.0 - u * 0.6)
+        }
+        .PlayerDie => render(1.4, 5) { r, _t, u =>
+            let noise = r.n.low(lerp(0.6, 0.05, u)) * 1.3
+            let dive = r.a.saw(lerp(620.0, 38.0, std.f32.pow(u, 0.7))) * 0.45
+            limit((noise + dive) * fall(u, 1.3)) * 0.9
+        }
+        .WaveStart => arpeggio([330.0, 440.0, 554.0, 660.0, 880.0], 0.11, 0.35)
+        .Blip => render(0.09, 1) { r, _t, u => r.a.sine(lerp(900.0, 1300.0, u)) * 0.5 * (1.0 - u) }
+        // A whoosh: noise that opens up and brightens, over a low engine roar.
+        .Sprint => render(0.6, 23) { r, _t, u =>
+            let air = r.n.low(lerp(0.08, 0.45, rise(u, 2.5))) * 1.8
+            let low = r.a.saw(lerp(70.0, 110.0, u)) * 0.35 + r.b.square(lerp(55.0, 85.0, u)) * 0.12
+            limit((air + low) * rise(u, 8.0) * fall(u, 1.6)) * 0.8
+        }
+        .ShieldUp => arpeggio([587.0, 880.0, 1175.0, 1760.0], 0.05, 0.35)
+        .ShieldHit => render(0.45, 1) { r, _t, u =>
+            (r.a.sine(lerp(320.0, 180.0, u)) * 0.6 + r.b.tri(lerp(1240.0, 700.0, u)) * 0.3) * fall(u, 2.0)
+        }
+        .ExtraLife => arpeggio([784.0, 988.0, 1175.0, 1568.0, 1976.0, 2349.0], 0.07, 0.15)
+        // A rising, wobbling sweep with a bright shimmer on top.
+        .PowerUp => render(0.7, 1) { r, _t, u =>
+            let f = lerp(220.0, 1320.0, std.f32.pow(u, 0.7)) * (1.0 + 0.04 * r.c.sine(18.0))
+            (r.a.square(f) * 0.25 + r.b.tri(f * 2.0) * 0.35) * rise(u, 12.0) * fall(u, 0.9)
+        }
+        .PowerDown => render(0.22, 1) { r, _t, u => r.a.tri(lerp(880.0, 330.0, u)) * 0.5 * (1.0 - u) }
+        // A short, low thud: clearly not the ship's laser.
+        .Turret => render(0.2, 1) { r, _t, u =>
+            let f = lerp(520.0, 140.0, std.f32.sqrt(u))
+            (r.a.tri(f) * 0.6 + r.b.square(f * 0.5) * 0.25) * fall(u, 1.6)
+        }
+        .EnemyShot => render(0.16, 1) { r, _t, u => r.a.tri(lerp(420.0, 980.0, u)) * 0.45 * (1.0 - u) }
+        .PlanetLost => render(2.6, 41) { r, t, u =>
+            let roar = r.n.low(lerp(0.35, 0.02, u)) * 1.8
+            let boom = r.a.sine(lerp(70.0, 24.0, u)) * (1.0 + 0.3 * std.f32.sin(t * 11.0))
+            let groan = r.b.saw(lerp(180.0, 50.0, u)) * 0.2
+            limit((roar + boom + groan) * rise(u, 4.0) * fall(u, 1.2)) * 0.95
+        }
+    }
+}
+
+/// Seamlessly looping engine rumble, one second long.
+pub fn thrust_loop() -> Vec<f32> {
+    let n = SAMPLE_RATE.to_u64()
+    let blend: u64 = 2000
+    let rig = Rig { n: Noise { seed: 77 } }
+    let raw = Vec.with_capacity<f32>(n + blend)
+    for _i in 0..n + blend { raw.push(rig.n.low(0.08) * 2.2 + rig.a.saw(55.0) * 0.12) }
+    // Cross-fade the tail into the head so the loop point is inaudible.
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let k = i.to_f32() / blend.to_f32()
+        out.push(if i < blend { raw[i] * k + raw[n + i] * (1.0 - k) } else { raw[i] })
+    }
+    out
+}

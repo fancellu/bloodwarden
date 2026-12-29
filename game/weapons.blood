@@ -1,0 +1,212 @@
+//! Laser bolts, homing missiles and the smart bomb.
+namespace bloodwarden
+
+pub struct Bolt {
+    pub pos: Vec2
+    pub vel: Vec2 = Vec2 {}
+    pub life: f32
+    pub color: Color = C_CYAN
+    /// Wide-beam bolts pierce: they keep going and remember whom they hit.
+    pub wide: bool = false
+    pub hits: Vec<u64> = []
+    pub dead: bool = false
+}
+
+@derive(Copy)
+pub struct Missile {
+    pub pos: Vec2
+    pub vel: Vec2
+    pub life: f32 = MISSILE_LIFE
+    pub target: Option<u64> = .None
+    pub smoke: f32 = 0.0
+    pub dead: bool = false
+}
+
+/// Enough damage to destroy anything.
+pub const LETHAL: i32 = 999
+
+pub fn fire_weapons(mut w: World) {
+    let .Some(ship) = w.player else { return }
+    let p = ship
+
+    // --- Laser ---
+    if w.input.fire && p.fire_cd <= 0.0 && w.bolts.len() < LASER_MAX {
+        p.fire_cd = LASER_COOLDOWN
+        // The beam colour cycles so a held trigger paints a shifting ribbon.
+        let t = std.f32.sin(w.elapsed() * 3.0) * 0.5 + 0.5
+        w.bolts.push(Bolt {
+            pos: p.pos.add(vec2(p.facing * (26.0 + LASER_HALF_LEN), -1.0))
+            vel: vec2(p.facing * LASER_SPEED + p.vel.x, 0.0)
+            life: LASER_LIFE
+            color: C_CYAN.mix(C_MAGENTA, t)
+            wide: w.game.power_on(.WideBeam)
+        })
+        w.play(.Laser)
+    }
+
+    // --- Missile ---
+    if w.input.missile && p.missile_cd <= 0.0 && w.game.missiles > 0 {
+        w.game.missiles -= 1
+        p.missile_cd = 0.3
+        w.missiles.push(Missile {
+            pos: p.pos.add(vec2(p.facing * 10.0, -8.0))
+            vel: vec2(p.facing * 380.0 + p.vel.x, -60.0)
+        })
+        w.play(.Missile)
+    }
+    w.player = .Some(p)
+
+    // --- Smart bomb: everything on screen is destroyed ---
+    if w.input.bomb && w.game.bombs > 0 {
+        w.game.bombs -= 1
+        let half = w.view.w * 0.5 + 40.0
+        let x = w.cam.x
+        for e in w.enemies {
+            if e.warp <= 0.0 && wrap_delta(e.pos.x - x).abs() < half {
+                w.damage.push(Damage { enemy: e.id, amount: LETHAL })
+            }
+        }
+        w.shots.retain { s => wrap_delta(s.pos.x - x).abs() >= half }
+        w.mines.retain { m => wrap_delta(m.pos.x - x).abs() >= half }
+        w.flash = 1.0
+        w.shake_to(1.2)
+        w.play(.Bomb)
+    }
+}
+
+/// Damages every enemy that a blast at `at` reaches.
+pub fn blast(mut w: World, at: Vec2, radius: f32, amount: i32) {
+    for e in w.enemies {
+        if e.warp <= 0.0 && delta(at, e.pos).len() < radius + e.radius {
+            w.damage.push(Damage { enemy: e.id, amount })
+        }
+    }
+}
+
+/// True when a bolt at `at` touches something round at `p`.
+priv fn bolt_touches(at: Vec2, band: f32, p: Vec2, radius: f32) -> bool {
+    let d = delta(at, p)
+    d.x.abs() < LASER_HALF_LEN + radius && d.y.abs() < radius + band
+}
+
+pub fn update_bolts(mut w: World) {
+    for i in 0..w.bolts.len() {
+        w.bolts[i].life -= w.dt
+        if w.bolts[i].life <= 0.0 {
+            w.bolts[i].dead = true
+            continue
+        }
+        // Fade out towards the end of the bolt's range.
+        w.bolts[i].color.a = std.f32.min(w.bolts[i].life / 0.12, 1.0)
+        if !bolt_hits_enemies(mut w, i) { bolt_hits_mines(mut w, i) }
+    }
+    w.bolts.retain { b => !b.dead }
+    w.mines.retain { m => !m.dead }
+}
+
+priv fn bolt_band(b: Bolt) -> f32 { if b.wide { 3.0 * WIDE_BEAM } else { 3.0 } }
+
+/// Returns true when the bolt was used up.
+priv fn bolt_hits_enemies(mut w: World, i: u64) -> bool {
+    let at = w.bolts[i].pos
+    let band = bolt_band(w.bolts[i])
+    for n in 0..w.enemies.len() {
+        let e = w.enemies[n]
+        if e.warp > 0.0 || w.bolts[i].hits.contains(e.id) { continue }
+        if !bolt_touches(at, band, e.pos, e.radius) { continue }
+        w.hurt(e.id, 1)
+        w.effect(e.pos, C_WHITE, .Spark)
+        if !w.bolts[i].wide {
+            w.bolts[i].dead = true
+            return true
+        }
+        w.bolts[i].hits.push(e.id)
+    }
+    false
+}
+
+priv fn bolt_hits_mines(mut w: World, i: u64) {
+    let at = w.bolts[i].pos
+    let band = bolt_band(w.bolts[i])
+    for n in 0..w.mines.len() {
+        let m = w.mines[n]
+        if m.dead || !bolt_touches(at, band, m.pos, MINE_RADIUS) { continue }
+        w.mines[n].dead = true
+        w.score(MINE_SCORE)
+        w.effect(m.pos, C_AMBER, .Explosion)
+        w.effect(m.pos, C_AMBER, .Score(MINE_SCORE))
+        w.play(.ExplodeSmall)
+        // Shooting a mine also catches any enemy right beside it in the blast.
+        blast(mut w, m.pos, MINE_BLAST, MINE_DAMAGE)
+        if !w.bolts[i].wide {
+            w.bolts[i].dead = true
+            return
+        }
+    }
+}
+
+/// The nearest live enemy a missile at `at` can lock on to.
+priv fn nearest_enemy(w: World, at: Vec2) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_d: f32 = 1100.0
+    for e in w.enemies {
+        if e.warp > 0.0 { continue }
+        let d = delta(at, e.pos).len()
+        if d < best_d {
+            best_d = d
+            best = .Some(e.id)
+        }
+    }
+    best
+}
+
+/// The enemy `id` names, if it is still there.
+priv fn enemy_at(w: World, id: Option<u64>) -> Option<Enemy> {
+    let .Some(want) = id else { return .None }
+    let .Some(i) = w.enemy_index(want) else { return .None }
+    .Some(w.enemies[i])
+}
+
+pub fn update_missiles(mut w: World) {
+    let dt = w.dt
+    for i in 0..w.missiles.len() {
+        let m = w.missiles[i]
+        m.life -= dt
+
+        // Acquire (or re-acquire) the nearest live enemy.
+        let locked = if enemy_at(w, m.target) is .Some(e) { e.hp > 0 } else { false }
+        if !locked { m.target = nearest_enemy(w, m.pos) }
+
+        // Steer towards the target with a limited turn rate, accelerating all the while.
+        let speed = std.f32.min(m.vel.len() + 1400.0 * dt, MISSILE_SPEED)
+        let dir = m.vel.unit_or(vec2(1.0, 0.0))
+        if enemy_at(w, m.target) is .Some(e) {
+            let want = delta(m.pos, e.pos).unit_or(dir)
+            dir = dir.rotate(std.f32.clamp(dir.angle_to(want), -MISSILE_TURN * dt, MISSILE_TURN * dt))
+        }
+        m.vel = dir.scale(speed)
+
+        m.smoke -= dt
+        if m.smoke <= 0.0 {
+            m.smoke = 0.02
+            w.effect(m.pos.sub(dir.scale(9.0)), C_AMBER, .Smoke)
+        }
+
+        let at = m.pos
+        let hit = w.enemies.find_index { e => e.warp <= 0.0 && delta(at, e.pos).len() < e.radius + 9.0 }
+        if hit.is_some() || m.life <= 0.0 {
+            blast(mut w, at, MISSILE_BLAST, 3)
+            for mine in mut w.mines {
+                if delta(at, mine.pos).len() < MISSILE_BLAST + MINE_RADIUS { mine.dead = true }
+            }
+            w.effect(at, C_AMBER, .Explosion)
+            w.effect(at, C_WHITE, .Rescue)
+            w.play(.ExplodeSmall)
+            w.shake_to(0.35)
+            m.dead = true
+        }
+        w.missiles[i] = m
+    }
+    w.missiles.retain { m => !m.dead }
+    w.mines.retain { m => !m.dead }
+}

@@ -1,0 +1,97 @@
+//! The best score and the date it was set, kept between sessions by the platform's `Store`: the
+//! browser's `localStorage` on the web, a small file in the user's app-data folder on the desktop.
+//! Saving never stops the game: any error just means the score is not remembered.
+namespace bloodwarden
+
+/// Somewhere to keep one short text between sessions.
+pub service Store {
+    fn read() -> Option<str>
+    fn write(text: str)
+    /// Unix seconds.
+    fn now() -> u64
+}
+
+/// A best score and when it was set (Unix seconds).
+@derive(Copy, Eq, Show)
+pub struct Best {
+    pub score: u32
+    pub when: u64
+}
+
+@derive(Copy)
+pub struct SavedBest {
+    /// What is in storage (`None` before the first game is ever scored).
+    pub best: Option<Best> = .None
+    /// Seconds since the last write, to limit how often a climbing score is saved.
+    pub since_write: f32 = 0.0
+    /// Off for the developer demo, so self-play never overwrites a real best score.
+    pub enabled: bool = true
+}
+
+/// Seconds between saves while a new best score keeps climbing.
+const SAVE_EVERY: f32 = 2.0
+
+pub fn Best.encode(b: Best) -> str { "${b.score},${b.when}" }
+
+pub fn decode_best(s: str) -> Option<Best> {
+    let parts = s.trim().split(",")
+    if parts.len() != 2 { return .None }
+    let score = std.num.parse_u64(parts[0]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    let when = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if score > std.u32.MAX.to_u64() { return .None }
+    .Some(Best { score: score.to_u32(), when })
+}
+
+/// Reads storage, so the title screen can show the result.
+pub fn load_best(mut w: World) needs { Store } {
+    if Store.read() is .Some(text) { w.saved.best = decode_best(text) }
+    if w.saved.best is .Some(b) { w.game.high = b.score }
+}
+
+/// Stores `score` with the current time if it beats what is stored.
+pub fn SavedBest.store(mut s: SavedBest, score: u32) needs { Store } {
+    if !s.enabled || score == 0 { return }
+    if s.best is .Some(b) && b.score >= score { return }
+    let best = Best { score, when: Store.now() }
+    Store.write(best.encode())
+    s.best = .Some(best)
+    s.since_write = 0.0
+}
+
+/// Saves a new best score as it is set, at most every `SAVE_EVERY` seconds.
+pub fn save_best(mut w: World) needs { Store } {
+    w.saved.since_write += w.dt
+    if w.saved.since_write >= SAVE_EVERY { w.saved.store(w.game.high) }
+}
+
+const MONTHS: [str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+
+/// A date such as `16 NOV 2026` (UTC) from Unix seconds.
+pub fn date_text(secs: u64) -> str {
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = secs / 86_400 + 719_468
+    let era = z / 146_097
+    let doe = z % 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    "${pad_left("$day", 2, "0")} ${MONTHS[month - 1]} $year"
+}
+
+/// `s`, filled out on the left to at least `width` characters.
+pub fn pad_left(s: str, width: u64, fill: str) -> str {
+    let out: str = ""
+    for _i in s.len()..std.num.max(width, s.len()) { out.push(fill) }
+    out.push(s)
+    out
+}
+
+/// `s`, filled out on the right with spaces to at least `width` characters.
+pub fn pad_right(s: str, width: u64) -> str {
+    let out = s.clone()
+    for _i in s.len()..std.num.max(width, s.len()) { out.push(" ") }
+    out
+}

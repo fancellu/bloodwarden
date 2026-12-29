@@ -1,0 +1,127 @@
+//! What a frame draws: one list of coloured triangles, rebuilt from scratch every time.
+namespace bloodwarden
+
+/// One corner of a triangle, laid out as the GPU reads it.
+@repr(C) @derive(Copy)
+pub struct Vertex {
+    pub pos: Vec2
+    /// `SOLID`, `SOFT` or `GLYPH`.
+    pub mode: f32
+    pub uv: Vec2
+    pub color: Color
+}
+
+// How a triangle is filled.
+const SOLID: f32 = 0.0
+/// Round and soft-edged; uv runs from -1 to 1 across it.
+const SOFT: f32 = 1.0
+/// Cut out by the glyph atlas at uv.
+const GLYPH: f32 = 2.0
+
+/// Triangles, back to front. Everything goes in one list, so a whole layer is one draw call.
+pub struct DrawList {
+    pub verts: Vec<Vertex> = []
+}
+
+pub fn DrawList.clear(mut d: DrawList) { d.verts.clear() }
+
+pub fn DrawList.triangles(d: DrawList) -> u64 { d.verts.len() / 3 }
+
+@inline
+priv fn DrawList.vertex(mut d: DrawList, pos: Vec2, mode: f32, uv: Vec2, color: Color) {
+    d.verts.push(Vertex { pos, mode, uv, color })
+}
+
+/// A quad from corners in order around it, each with its own colour.
+pub fn DrawList.quad(mut d: DrawList, p: [Vec2; 4], c: [Color; 4]) {
+    let uv = Vec2 {}
+    d.vertex(p[0], SOLID, uv, c[0])
+    d.vertex(p[1], SOLID, uv, c[1])
+    d.vertex(p[2], SOLID, uv, c[2])
+    d.vertex(p[0], SOLID, uv, c[0])
+    d.vertex(p[2], SOLID, uv, c[2])
+    d.vertex(p[3], SOLID, uv, c[3])
+}
+
+priv fn DrawList.stamp(mut d: DrawList, lo: Vec2, hi: Vec2, mode: f32, uv_lo: Vec2, uv_hi: Vec2, c: Color) {
+    let a = vec2(hi.x, lo.y)
+    let b = vec2(lo.x, hi.y)
+    let uv_a = vec2(uv_hi.x, uv_lo.y)
+    let uv_b = vec2(uv_lo.x, uv_hi.y)
+    d.vertex(lo, mode, uv_lo, c)
+    d.vertex(a, mode, uv_a, c)
+    d.vertex(hi, mode, uv_hi, c)
+    d.vertex(lo, mode, uv_lo, c)
+    d.vertex(hi, mode, uv_hi, c)
+    d.vertex(b, mode, uv_b, c)
+}
+
+/// A solid upright rectangle.
+pub fn DrawList.rect(mut d: DrawList, lo: Vec2, hi: Vec2, c: Color) { d.stamp(lo, hi, SOLID, Vec2 {}, Vec2 {}, c) }
+
+/// A soft round glow filling a box of `size` around `at`.
+pub fn DrawList.glow(mut d: DrawList, at: Vec2, size: Vec2, c: Color) {
+    let h = size.scale(0.5)
+    d.stamp(at.sub(h), at.add(h), SOFT, vec2(-1.0, -1.0), vec2(1.0, 1.0), c)
+}
+
+pub fn DrawList.glyph(mut d: DrawList, lo: Vec2, hi: Vec2, uv_lo: Vec2, uv_hi: Vec2, c: Color) {
+    d.stamp(lo, hi, GLYPH, uv_lo, uv_hi, c)
+}
+
+/// A straight line `width` across.
+pub fn DrawList.line(mut d: DrawList, a: Vec2, b: Vec2, width: f32, c: Color) {
+    let along = b.sub(a).unit_or(vec2(1.0, 0.0)).scale(width * 0.5)
+    let side = vec2(-along.y, along.x)
+    d.quad([a.add(side), b.add(side), b.sub(side), a.sub(side)], [c, c, c, c])
+}
+
+/// The outline of a rectangle of `size` around `at`.
+pub fn DrawList.frame(mut d: DrawList, at: Vec2, size: Vec2, width: f32, c: Color) {
+    let h = size.scale(0.5)
+    let k = width * 0.5
+    d.line(at.add(vec2(-h.x - k, h.y)), at.add(vec2(h.x + k, h.y)), width, c)
+    d.line(at.add(vec2(-h.x - k, -h.y)), at.add(vec2(h.x + k, -h.y)), width, c)
+    d.line(at.add(vec2(-h.x, -h.y + k)), at.add(vec2(-h.x, h.y - k)), width, c)
+    d.line(at.add(vec2(h.x, -h.y + k)), at.add(vec2(h.x, h.y - k)), width, c)
+}
+
+/// The outline of a circle.
+pub fn DrawList.ring(mut d: DrawList, at: Vec2, r: f32, width: f32, c: Color) {
+    let n: u32 = 32
+    for i in 0..n {
+        let a = Vec2.from_angle(i.to_f32() / n.to_f32() * TAU).scale(r)
+        let b = Vec2.from_angle((i + 1).to_f32() / n.to_f32() * TAU).scale(r)
+        d.line(at.add(a), at.add(b), width, c)
+    }
+}
+
+/// A filled circle.
+pub fn DrawList.disc(mut d: DrawList, at: Vec2, r: f32, c: Color) {
+    let n: u32 = 48
+    for i in 0..n {
+        let a = Vec2.from_angle(i.to_f32() / n.to_f32() * TAU).scale(r)
+        let b = Vec2.from_angle((i + 1).to_f32() / n.to_f32() * TAU).scale(r)
+        d.vertex(at, SOLID, Vec2 {}, c)
+        d.vertex(at.add(a), SOLID, Vec2 {}, c)
+        d.vertex(at.add(b), SOLID, Vec2 {}, c)
+    }
+}
+
+/// Where a mesh goes: scaled, then turned, then moved.
+@derive(Copy)
+pub struct Place {
+    pub at: Vec2
+    pub angle: f32 = 0.0
+    pub scale: Vec2 = Vec2 { x: 1.0, y: 1.0 }
+}
+
+pub fn DrawList.mesh(mut d: DrawList, m: Mesh, p: Place) {
+    let c = std.f32.cos(p.angle)
+    let s = std.f32.sin(p.angle)
+    for v in m.points {
+        let x = v.pos.x * p.scale.x
+        let y = v.pos.y * p.scale.y
+        d.vertex(vec2(p.at.x + x * c - y * s, p.at.y + x * s + y * c), SOLID, Vec2 {}, v.color)
+    }
+}

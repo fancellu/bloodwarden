@@ -1,0 +1,131 @@
+//! One frame of the game: every system, in the order it runs.
+//!
+//! | Step    | What happens                                                    |
+//! | ------- | --------------------------------------------------------------- |
+//! | Input   | Merge the controls; handle start and pause                      |
+//! | Logic   | Ship controls, weapons fire, wave spawning, enemy AI, colonists |
+//! | Move    | Add velocity to position for everything that moves              |
+//! | Collide | Shots against enemies, enemies and shots against the ship       |
+//! | Resolve | Apply damage, kill and respawn the ship, move the camera        |
+//! | Present | Particles, camera shake, sky, HUD timers, saving                |
+namespace bloodwarden
+
+/// Longest step the game takes at once: after a stall it slows down rather than jumping.
+pub const MAX_STEP: f32 = 0.25
+
+/// Advances the game by `dt` seconds. `demo` plays instead of the player when there is one.
+pub fn step(mut w: World, raw: RawInput, dt: f32, mut demo: Option<Demo>) needs { Store } {
+    w.dt = std.f32.clamp(dt, 0.0, MAX_STEP)
+    w.time += w.dt.to_f64()
+    change_state(mut w)
+
+    // --- Input ---
+    w.view = View.fit(raw.width, raw.height)
+    gather_input(mut w, raw)
+    if demo is .Some(d) {
+        let pilot = d
+        run_demo(mut w, mut pilot)
+        demo = .Some(pilot)
+    }
+    state_transitions(mut w)
+
+    // --- Logic ---
+    if w.playing() {
+        player_control(mut w)
+        fire_weapons(mut w)
+        run_waves(mut w)
+    }
+    if w.simulating() {
+        enemy_ai(mut w)
+        update_colonists(mut w)
+        update_flares(mut w)
+        empty_domes(mut w)
+        dome_turrets(mut w)
+
+        // --- Move ---
+        integrate(mut w)
+
+        // --- Collide ---
+        update_bolts(mut w)
+        update_missiles(mut w)
+        update_shots(mut w)
+        update_mines(mut w)
+        update_turret_shots(mut w)
+        if w.playing() { player_collisions(mut w) }
+        update_pickups(mut w)
+
+        // --- Resolve ---
+        apply_damage(mut w)
+        sync_domes_with_planet(mut w)
+        if w.playing() {
+            player_death(mut w)
+            player_respawn(mut w)
+            camera_follow(mut w)
+        }
+
+        // --- Present ---
+        spawn_fx(mut w)
+        update_particles(mut w)
+        update_popups(mut w)
+    }
+    camera_shake(mut w)
+    scroll_sky(mut w)
+    fade_hud(mut w)
+    update_thrust(mut w)
+    save_best(mut w)
+}
+
+/// Applies a state change asked for last frame.
+priv fn change_state(mut w: World) needs { Store } {
+    let .Some(next) = w.next_state else { return }
+    w.next_state = .None
+    // Leaving the title or game-over screen starts a new run.
+    if w.state is .Title | .GameOver { new_game(mut w) }
+    w.state = next
+    if next is .GameOver { w.saved.store(w.game.high) }
+}
+
+/// Start, pause and restart.
+priv fn state_transitions(mut w: World) {
+    match w.state {
+        .Title => { if w.input.start { w.next_state = .Some(.Playing) } }
+        .Playing => {
+            if w.input.pause {
+                w.play(.Blip)
+                w.next_state = .Some(.Paused)
+            }
+        }
+        .Paused => {
+            if w.input.pause || w.input.start {
+                w.play(.Blip)
+                w.next_state = .Some(.Playing)
+            }
+        }
+        .GameOver => {
+            // A short delay so a held fire button does not skip the screen.
+            w.game.over_time += w.dt
+            if w.game.over_time > 1.2 && w.input.start { w.next_state = .Some(.Playing) }
+        }
+    }
+}
+
+/// The banner holds while the game is paused; the screen flash does not.
+priv fn fade_hud(mut w: World) {
+    if w.playing() { w.banner.t = std.f32.max(w.banner.t - w.dt, 0.0) }
+    w.flash = std.f32.max(w.flash - w.dt * 1.6, 0.0)
+}
+
+/// The engine rumble follows the throttle.
+priv fn update_thrust(mut w: World) {
+    let target: f32 = if w.playing() && w.ps.alive { 0.05 + w.input.mv.x.abs() * 0.3 } else { 0.0 }
+    w.thrust += (target - w.thrust) * std.f32.min(w.dt * 8.0, 1.0)
+}
+
+/// This frame's sounds, each distinct one at most once, so that twenty explosions at the same
+/// moment do not add up to a deafening one.
+pub fn take_sounds(mut w: World) -> Vec<Sfx> {
+    let out: Vec<Sfx> = []
+    for s in w.sfx { if !out.contains(s) { out.push(s) } }
+    w.sfx.clear()
+    out
+}

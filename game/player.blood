@@ -1,0 +1,195 @@
+//! The player's ship: flight model, death and respawn.
+namespace bloodwarden
+
+@derive(Copy)
+pub struct Player {
+    pub pos: Vec2
+    pub vel: Vec2 = Vec2 {}
+    pub facing: f32 = 1.0
+    pub invuln: f32 = 0.0
+    pub fire_cd: f32 = 0.0
+    pub missile_cd: f32 = 0.0
+    // --- How it is drawn ---
+    /// Horizontal scale: eases from one facing to the other as the ship turns.
+    pub flip: f32 = 1.0
+    pub tilt: f32 = 0.0
+    pub hidden: bool = false
+    pub flame: Vec2 = Vec2 { x: 1.0, y: 1.0 }
+    /// Glow around the ship while it is shielded or invincible.
+    pub halo: Color = C_NONE
+}
+
+/// Where every run begins: over the middle dome.
+const START: Vec2 = vec2(WORLD_W * 0.5, 0.0)
+
+/// A snapshot of the ship that other systems (enemy AI, camera, colonists) read. It stays valid
+/// while the ship is destroyed and waiting to respawn.
+@derive(Copy)
+pub struct PlayerState {
+    pub pos: Vec2 = START
+    pub vel: Vec2 = Vec2 {}
+    pub facing: f32 = 1.0
+    pub alive: bool = false
+    pub respawn: f32 = 0.0
+    /// Colonists hanging under the ship, counted by `update_colonists`.
+    pub carried: u32 = 0
+    /// Sprint meter, 0 to 1.
+    pub sprint: f32 = 1.0
+    /// Set when the meter runs dry; cleared once it refills to `SPRINT_RESUME`.
+    pub sprint_locked: bool = false
+    /// Sprinting this frame.
+    pub sprinting: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct SprintStep {
+    pub meter: f32
+    pub locked: bool
+    pub active: bool
+}
+
+/// Advances the sprint meter by `dt`. With `free` (super sprint) the meter does not drain.
+pub fn sprint_step(meter: f32, locked: bool, wanted: bool, free: bool, dt: f32) -> SprintStep {
+    if free && wanted { return SprintStep { meter, locked: false, active: true } }
+    if wanted && !locked && meter > 0.0 {
+        let left = std.f32.max(meter - SPRINT_DRAIN * dt, 0.0)
+        SprintStep { meter: left, locked: left <= 0.0, active: true }
+    } else {
+        let left = std.f32.min(meter + SPRINT_REFILL * dt, 1.0)
+        SprintStep { meter: left, locked: locked && left < SPRINT_RESUME, active: false }
+    }
+}
+
+/// Fraction of normal speed left when carrying `n` colonists.
+pub fn carry_speed(n: u32) -> f32 { std.f32.max(1.0 - CARRY_SLOW * n.to_f32(), CARRY_MIN_SPEED) }
+
+pub fn spawn_player(mut w: World, pos: Vec2, facing: f32, invuln: f32) {
+    w.player = .Some(Player { pos, facing, invuln, flip: facing })
+}
+
+/// Invincibility shows as a bright gold halo; otherwise the halo brightens a little with each
+/// shield held and pulses gently.
+priv fn halo_color(g: Game, t: f32) -> Color {
+    if g.power_on(.Invincible) {
+        C_AMBER.with_alpha(0.35 * (0.75 + 0.25 * std.f32.sin(t * 9.0)))
+    } else if g.shields > 0 {
+        let strength = 0.10 + 0.02 * std.num.min(g.shields, SHIELD_MAX).to_f32()
+        C_CYAN.with_alpha(strength * (0.85 + 0.15 * std.f32.sin(t * 3.0)))
+    } else {
+        C_NONE
+    }
+}
+
+pub fn player_control(mut w: World) {
+    let .Some(ship) = w.player else { return }
+    let p = ship
+    let dt = w.dt
+    let t = w.elapsed()
+    let mv = w.input.mv
+
+    if w.game.tick_powers(dt) { w.play(.PowerDown) }
+    let invincible = w.game.power_on(.Invincible)
+    p.halo = halo_color(w.game, t)
+
+    if mv.x.abs() > 0.15 { p.facing = sign_of(mv.x) }
+    let super_sprint = w.game.power_on(.SuperSprint)
+    let sprint = sprint_step(w.ps.sprint, w.ps.sprint_locked, w.input.sprint, super_sprint, dt)
+    if sprint.active && !w.ps.sprinting { w.play(.Sprint) }
+    w.ps.sprint = sprint.meter
+    w.ps.sprint_locked = sprint.locked
+    w.ps.sprinting = sprint.active
+
+    // Each colonist carried makes the ship a little slower; sprinting and the speed powerup
+    // make it faster.
+    let boost: f32 = if !sprint.active { 1.0 } else if super_sprint { SUPER_SPRINT_BOOST } else { SPRINT_BOOST }
+    let speed: f32 = if w.game.power_on(.Speed) { POWER_SPEED } else { 1.0 }
+    let load = carry_speed(w.ps.carried) * boost * speed
+    let vx = (p.vel.x + mv.x * PLAYER_ACCEL * load * dt) * std.f32.exp(-PLAYER_DRAG * dt)
+    p.vel.x = std.f32.clamp(vx, -PLAYER_MAX_VX * load, PLAYER_MAX_VX * load)
+    p.vel.y += (mv.y * PLAYER_VY - p.vel.y) * smooth(14.0, dt)
+
+    // Stay between the ground (or the bottom of the void) and the ceiling.
+    let floor = if w.game.phase is .Planet { height(p.pos.x) + 16.0 } else { VOID_FLOOR }
+    if p.pos.y < floor {
+        p.pos.y = floor
+        p.vel.y = std.f32.max(p.vel.y, 0.0)
+    }
+    if p.pos.y > TOP_Y {
+        p.pos.y = TOP_Y
+        p.vel.y = std.f32.min(p.vel.y, 0.0)
+    }
+
+    p.invuln = std.f32.max(p.invuln - dt, 0.0)
+    p.fire_cd = std.f32.max(p.fire_cd - dt, 0.0)
+    p.missile_cd = std.f32.max(p.missile_cd - dt, 0.0)
+
+    // The ship flips smoothly when it reverses, and banks slightly when climbing or diving.
+    let flip = p.flip + (p.facing - p.flip) * smooth(18.0, dt)
+    p.flip = if flip.abs() < 0.05 { 0.05 * p.facing } else { flip }
+    p.tilt = p.vel.y * 0.0005 * p.facing
+    p.hidden = p.invuln > 0.0 && !invincible && even_tick(t, 14.0)
+
+    // The flame stretches while sprinting.
+    let thrust = mv.x.abs()
+    let flicker = 0.8 + 0.4 * std.f32.sin(t * 60.0)
+    let stretch: f32 = if sprint.active { 1.7 } else { 1.0 }
+    p.flame = vec2((0.25 + thrust * 1.1) * flicker * stretch, (0.7 + thrust * 0.5) * std.f32.sqrt(stretch))
+    if thrust > 0.3 {
+        let exhaust = vec2(-p.facing * 160.0 + p.vel.x * 0.4, 0.0)
+        w.effect(p.pos.add(vec2(-p.facing * 20.0, 0.0)), C_FLAME, .Trail(exhaust))
+    }
+
+    w.ps.pos = p.pos
+    w.ps.vel = p.vel
+    w.ps.facing = p.facing
+    w.ps.alive = true
+    w.player = .Some(p)
+}
+
+pub fn player_death(mut w: World) {
+    let hits = w.player_hits
+    w.player_hits = 0
+    if hits == 0 { return }
+    let .Some(ship) = w.player else { return }
+    let p = ship
+    if p.invuln > 0.0 || w.game.power_on(.Invincible) { return }
+    w.game.break_combo()
+    if w.game.shields > 0 {
+        // A shield takes the hit instead of the ship.
+        w.game.shields -= 1
+        p.invuln = SHIELD_INVULN
+        w.player = .Some(p)
+        w.effect(p.pos, C_CYAN, .Rescue)
+        w.effect(p.pos, C_CYAN, .Explosion)
+        w.play(.ShieldHit)
+        w.shake_to(0.5)
+        return
+    }
+    w.player = .None
+    w.effect(p.pos, C_CYAN, .BigExplosion)
+    w.play(.PlayerDie)
+    w.cam.shake = 1.4
+    if w.game.lives > 0 { w.game.lives -= 1 }
+    w.game.clear_powers()
+    w.ps.alive = false
+    w.ps.carried = 0
+    w.ps.vel = Vec2 {}
+    w.ps.respawn = 2.2
+}
+
+pub fn player_respawn(mut w: World) {
+    if w.ps.alive || w.player.is_some() { return }
+    w.ps.respawn -= w.dt
+    if w.ps.respawn > 0.0 { return }
+    if w.game.lives == 0 {
+        w.game.over_time = 0.0
+        w.next_state = .Some(.GameOver)
+        return
+    }
+    let pos = vec2(w.ps.pos.x, 40.0)
+    w.ps.pos = pos
+    w.ps.alive = true
+    w.ps.sprint = 1.0
+    w.ps.sprint_locked = false
+    spawn_player(mut w, pos, w.ps.facing, 2.5)
+}

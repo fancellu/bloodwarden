@@ -1,0 +1,267 @@
+// Frame pacing and automatic graphics quality, from the original game's page. Loaded before host.js,
+// because it wraps requestAnimationFrame.
+// Frame pacing and timing. The game asks the browser for a new frame on every screen
+// refresh. This wrapper sits in between so that the page can (a) measure how long the
+// game's code takes per frame and (b) hold the game to a lower frame rate.
+//
+// The cap matters on phones with 120 Hz screens and mid-range processors: the game's
+// code can fill most of each 8 ms frame, which starves the audio (it is fed from the
+// same thread) and makes frames arrive unevenly. A steady 60 looks and sounds better.
+const pacing = (function () {
+  const native = window.requestAnimationFrame.bind(window);
+  const pending = new Set();
+  let nextHandle = 1;
+  let lastRun = -1e9;
+  let lastTick = 0;
+  const state = {
+    refresh: 0, // smoothed gap between screen refreshes, capped or not
+    minGap: 0, // milliseconds between frames; 0 means every refresh
+    frames: 0, // the counters below are reset by whoever reads them
+    work: 0,
+    maxWork: 0,
+    maxGap: 0,
+    late: 0, // frames that arrived more than half a frame late
+    typical: 0, // smoothed gap between frames
+    native: native,
+  };
+  window.requestAnimationFrame = function (callback) {
+    const handle = nextHandle++;
+    pending.add(handle);
+    function attempt(now) {
+      if (!pending.has(handle)) return;
+      const tick = now - lastTick;
+      lastTick = now;
+      if (tick > 2 && tick < 50) state.refresh = state.refresh ? state.refresh * 0.95 + tick * 0.05 : tick;
+      if (state.minGap && now - lastRun < state.minGap) {
+        native(attempt);
+        return;
+      }
+      pending.delete(handle);
+      const gap = now - lastRun;
+      lastRun = now;
+      if (gap < 1000) {
+        state.maxGap = Math.max(state.maxGap, gap);
+        if (state.typical && gap > state.typical * 1.5) state.late++;
+        state.typical = state.typical ? state.typical * 0.95 + gap * 0.05 : gap;
+      }
+      state.frames++;
+      const start = performance.now();
+      try {
+        callback(now);
+      } finally {
+        const took = performance.now() - start;
+        state.work += took;
+        state.maxWork = Math.max(state.maxWork, took);
+      }
+    }
+    native(attempt);
+    return handle;
+  };
+  window.cancelAnimationFrame = function (handle) {
+    pending.delete(handle);
+  };
+  return state;
+})();
+
+// Graphics quality. Phones often pair a very dense screen with a modest graphics chip
+// and processor, and the game stutters if it runs flat out. Three things can be turned
+// down:
+//
+//   Frame rate  Held to every other screen refresh by the pacing code above: 60 a
+//               second on a 120 Hz screen, 45 on a 90 Hz one.
+//   Resolution  The stage is laid out smaller than the window and stretched back with a
+//               CSS transform; the game sizes its canvas from the stage, so it never
+//               needs to know. The limit is in pixels along the short side of the screen.
+//   Glow        The game checks window.bloodwardenLite and, when it is set, drops its HDR
+//               and bloom passes, whose cost does not shrink with resolution.
+//
+// All start at full quality. A watchdog looks at the last two seconds of frames:
+//   - If the game's code fills more than 40% of the time, the frame rate is capped.
+//   - If the frame rate stays below 45, it tries the steps in STEPS one at a time, keeps
+//     each one that helps and undoes each one that does not.
+// The result is remembered for the next visit.
+//
+// Override with ?fps=60 or ?fps=full, ?res=720 (any number) or ?res=full, and ?lite=1
+// or ?lite=0. Each switches its part of the watchdog off for that visit.
+// ?quality=reset forgets the saved result.
+(function () {
+  const STEPS = [{ res: 900 }, { lite: true }, { res: 720 }, { res: 540 }];
+  const KEY = "bloodwarden.quality";
+  const SLOW_FPS = 45;
+  const BUSY = 0.4;
+  const CAP_GAP = 1000 / 60 - 3; // a little under one 60 Hz frame, to allow for jitter
+  const params = new URLSearchParams(location.search);
+  let limit = Infinity;
+  let lite = false;
+  let cap = false;
+  let autoQuality = true;
+  let autoCap = true;
+
+  function note(text) {
+    (window.bloodwardenNotes = window.bloodwardenNotes || []).push(text);
+  }
+  function describe() {
+    return (limit === Infinity ? "full" : limit) + (lite ? " lite" : "") + (cap ? " capped" : "");
+  }
+  try {
+    if (params.get("quality") === "reset") localStorage.removeItem(KEY);
+    const saved = JSON.parse(localStorage.getItem(KEY) || "{}");
+    if (saved.res >= 240) limit = saved.res;
+    lite = saved.lite === true;
+    cap = saved.cap === true;
+  } catch (e) {}
+  const res = params.get("res");
+  if (res === "full" || Number(res) >= 240) {
+    limit = res === "full" ? Infinity : Number(res);
+    autoQuality = false;
+  }
+  if (params.get("lite") === "1" || params.get("lite") === "0") {
+    lite = params.get("lite") === "1";
+    autoQuality = false;
+  }
+  if (params.get("fps") === "60" || params.get("fps") === "full") {
+    cap = params.get("fps") === "60";
+    autoCap = false;
+  }
+  note("starting at " + describe());
+
+  function nativeShort() {
+    return Math.min(innerWidth, innerHeight) * (devicePixelRatio || 1);
+  }
+  function apply() {
+    window.bloodwardenLite = lite;
+    pacing.minGap = cap ? CAP_GAP : 0;
+    const stage = document.getElementById("stage");
+    if (!stage) return;
+    const k = Math.max(1, nativeShort() / limit);
+    stage.style.width = innerWidth / k + "px";
+    stage.style.height = innerHeight / k + "px";
+    stage.style.transform = k > 1 ? "scale(" + k + ")" : "";
+  }
+  function save() {
+    try {
+      localStorage.setItem(
+        KEY,
+        JSON.stringify({ res: limit === Infinity ? 0 : limit, lite: lite, cap: cap })
+      );
+    } catch (e) {}
+  }
+  apply();
+  window.addEventListener("resize", apply);
+  document.addEventListener("DOMContentLoaded", apply);
+
+  // The watchdog and the ?debug=1 display share one reading of the pacing counters.
+  const debug = params.has("debug");
+  let box = null;
+  let gpu = "";
+  if (debug) {
+    try {
+      const gl = document.createElement("canvas").getContext("webgl2");
+      const ext = gl.getExtension("WEBGL_debug_renderer_info");
+      gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    } catch (e) {}
+    document.addEventListener("DOMContentLoaded", () => {
+      box = document.createElement("pre");
+      box.style.cssText =
+        "position:fixed;left:50%;top:22%;transform:translateX(-50%);margin:0;padding:6px 10px;" +
+        "background:rgba(0,0,0,.7);color:#9f9;font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;" +
+        "pointer-events:none;z-index:10;white-space:pre-wrap;max-width:92vw";
+      document.body.appendChild(box);
+    });
+  }
+
+  let started = false;
+  window.addEventListener("bloodwarden-started", () => (started = true));
+  let since = performance.now();
+  let skip = 2; // readings to ignore: start-up, and after each change
+  let slow = 0;
+  let busy = 0;
+  let next = 0; // index into STEPS
+  let trial = null; // { limit, lite, fps } from before the step being tried
+
+  // Applies the next step that would change anything; false when none are left.
+  function tryNextStep(fps) {
+    while (next < STEPS.length) {
+      const step = STEPS[next++];
+      const current = Math.min(limit, nativeShort());
+      if (step.res && step.res > current * 0.85) continue;
+      if (step.lite && lite) continue;
+      trial = { limit: limit, lite: lite, fps: fps };
+      if (step.res) limit = step.res;
+      if (step.lite) lite = true;
+      apply();
+      save();
+      note("trying " + describe());
+      skip = 1;
+      return true;
+    }
+    return false;
+  }
+
+  function watchdog(fps, load) {
+    if (skip > 0) {
+      skip--;
+      return;
+    }
+    if (autoCap && !cap) {
+      busy = load > BUSY && fps > 70 ? busy + 1 : 0;
+      if (busy >= 2) {
+        cap = true;
+        apply();
+        save();
+        note("game code used " + (load * 100).toFixed(0) + "% of the time at " + fps.toFixed(0) + " fps: capped to every other refresh");
+        skip = 1;
+        slow = 0;
+        return;
+      }
+    }
+    if (!autoQuality) return;
+    if (trial) {
+      const before = trial;
+      trial = null;
+      if (fps < before.fps * 1.1) {
+        // No real gain: put it back and move on to the next kind of step.
+        limit = before.limit;
+        lite = before.lite;
+        apply();
+        save();
+        note("no gain (" + before.fps.toFixed(0) + " to " + fps.toFixed(0) + " fps), back to " + describe());
+        if (!tryNextStep(before.fps)) autoQuality = false;
+        return;
+      }
+      note("kept " + describe() + " (" + before.fps.toFixed(0) + " to " + fps.toFixed(0) + " fps)");
+    }
+    slow = fps < SLOW_FPS ? slow + 1 : 0;
+    if (slow < 2) return;
+    slow = 0;
+    if (!tryNextStep(fps)) autoQuality = false;
+  }
+
+  setInterval(() => {
+    const now = performance.now();
+    const elapsed = now - since;
+    since = now;
+    const frames = pacing.frames;
+    const fps = (frames * 1000) / elapsed;
+    const load = pacing.work / elapsed;
+    if (box) {
+      const canvas = document.getElementById("game");
+      box.textContent =
+        "fps " + fps.toFixed(0) + "   late frames " + pacing.late + "   longest gap " + pacing.maxGap.toFixed(0) + " ms\n" +
+        "work " + (frames ? pacing.work / frames : 0).toFixed(1) + " ms avg, " + pacing.maxWork.toFixed(0) +
+        " ms longest, " + (load * 100).toFixed(0) + "% of the time\n" +
+        "canvas " + canvas.width + "x" + canvas.height + "   page " + innerWidth + "x" + innerHeight +
+        " @" + (devicePixelRatio || 1).toFixed(2) + "\n" +
+        "gpu " + gpu + "   screen " + (pacing.refresh ? 1000 / pacing.refresh : 0).toFixed(0) + " Hz\n" +
+        "now " + describe() + "\n" +
+        (window.bloodwardenNotes || []).slice(-3).join("; ");
+    }
+    pacing.frames = 0;
+    pacing.work = 0;
+    pacing.maxWork = 0;
+    pacing.maxGap = 0;
+    pacing.late = 0;
+    // Ignore readings taken while loading, in the background, or across a stall.
+    if (started && !document.hidden && elapsed < 2500 && frames > 0) watchdog(fps, load);
+  }, 2000);
+})();

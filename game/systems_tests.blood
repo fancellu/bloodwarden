@@ -1,0 +1,579 @@
+//! Each system on a small world of its own.
+namespace bloodwarden
+
+const X: f32 = 1000.0
+
+/// A world with the ship at `at`, and no time passing until a test sets `dt`.
+priv fn world_at(at: Vec2) -> World { World { state: .Playing, ps: PlayerState { pos: at, alive: true } } }
+
+/// A world with no ship near, so nothing shoots during the test.
+priv fn quiet() -> World { World { state: .Playing } }
+
+priv fn with_ship(at: Vec2) -> World {
+    let w = world_at(at)
+    spawn_player(mut w, at, 1.0, 0.0)
+    w
+}
+
+priv fn add_colonist(mut w: World, state: CState, y: f32, fall_from: f32) -> u64 {
+    let id = spawn_colonist(mut w, X)
+    let i = w.colonists.len() - 1
+    w.colonists[i].state = state
+    w.colonists[i].pos.y = y
+    w.colonists[i].fall_from = fall_from
+    id
+}
+
+/// What colonist `id` is doing; `None` when they are gone.
+priv fn state_of(w: World, id: u64) -> Option<CState> {
+    let .Some(i) = w.colonist_index(id) else { return .None }
+    .Some(w.colonists[i].state)
+}
+
+priv fn kinds(w: World) -> Vec<Kind> { [e.kind for e in w.enemies] }
+
+// --- Ship --------------------------------------------------------------------------------------
+
+test "a shield absorbs the hit" {
+    let w = with_ship(vec2(100.0, 100.0))
+    w.game.shields = 1
+    w.player_hits = 1
+    player_death(mut w)
+    let .Some(p) = w.player else {
+        assert false
+        return
+    }
+    assert p.invuln == SHIELD_INVULN
+    assert w.game.shields == 0
+    assert w.game.lives == START_LIVES
+    assert w.ps.alive
+}
+
+test "without a shield the ship is lost" {
+    let w = with_ship(vec2(100.0, 100.0))
+    w.player_hits = 1
+    player_death(mut w)
+    assert w.player.is_none()
+    assert w.game.lives == START_LIVES - 1
+    assert !w.ps.alive
+    // Hits are used up, not saved for the next ship.
+    assert w.player_hits == 0
+}
+
+test "invincibility ignores hits and a lost ship loses its powers" {
+    let w = with_ship(vec2(100.0, 100.0))
+    w.game.grant_power(.Invincible)
+    w.player_hits = 1
+    player_death(mut w)
+    assert w.player.is_some()
+
+    let v = with_ship(vec2(100.0, 100.0))
+    v.game.grant_power(.Speed)
+    v.player_hits = 1
+    player_death(mut v)
+    assert v.player.is_none()
+    assert !v.game.power_on(.Speed)
+}
+
+test "a new ship arrives while there are lives left, then the game ends" {
+    let w = with_ship(vec2(X, 100.0))
+    w.player = .None
+    w.ps.alive = false
+    w.ps.respawn = 0.1
+    w.dt = 0.2
+    player_respawn(mut w)
+    assert w.player.is_some() && w.ps.alive
+    w.player = .None
+    w.ps.alive = false
+    w.game.lives = 0
+    player_respawn(mut w)
+    assert w.player.is_none()
+    assert w.next_state == .Some(.GameOver)
+}
+
+// --- Enemies -----------------------------------------------------------------------------------
+
+test "a Harvester grabs its target and becomes a Wraith at the top" {
+    let w = quiet()
+    let c = spawn_colonist(mut w, 2000.0)
+    let y = w.colonists[0].pos.y
+    let h = spawn_enemy(mut w, .Harvester, false, vec2(2000.0, y + 20.0), false)
+    w.colonists[0].claimed_by = .Some(h)
+    w.enemies[0].ai = .Descend
+    w.enemies[0].target = .Some(c)
+
+    // Close enough: the colonist is grabbed, sends up a flare, and the Harvester starts to climb.
+    enemy_ai(mut w)
+    assert state_of(w, c) == .Some(.Abducted(h))
+    assert w.enemies[0].ai == .Rise
+    assert w.flares.len() == 1
+    assert w.flares[0].pos == vec2(2000.0, y)
+    assert w.flares[0].vel == vec2(0.0, FLARE_SPEED)
+    assert w.flares[0].origin_y == y
+
+    // Reaching the top loses the colonist and turns the Harvester into a Wraith.
+    w.enemies[0].pos.y = TOP_Y
+    enemy_ai(mut w)
+    assert state_of(w, c) == .None
+    assert w.enemy_index(h) == .None
+    assert kinds(w) == [Kind.Wraith]
+}
+
+test "a Harvester gives up when its target is taken" {
+    let w = quiet()
+    let c = spawn_colonist(mut w, 2000.0)
+    let _ = spawn_enemy(mut w, .Harvester, false, vec2(2000.0, 0.0), false)
+    w.enemies[0].ai = .Descend
+    w.enemies[0].target = .Some(c)
+    // The colonist is claimed by nobody (e.g. already rescued and claimed again elsewhere).
+    enemy_ai(mut w)
+    assert w.enemies[0].ai == .Roam
+    assert w.enemies[0].target == .None
+}
+
+test "a destroyed Hive releases Stingers and scores" {
+    let w = quiet()
+    let hive = spawn_enemy(mut w, .Hive, false, vec2(500.0, 0.0), false)
+    w.hurt(hive, LETHAL)
+    apply_damage(mut w)
+    assert kinds(w) == [Kind.Stinger, Kind.Stinger, Kind.Stinger, Kind.Stinger, Kind.Stinger]
+    assert w.game.score == Kind.Hive.score()
+    assert w.damage.is_empty()
+}
+
+test "tough enemies survive a single hit" {
+    let w = quiet()
+    let hive = spawn_enemy(mut w, .Hive, false, vec2(500.0, 0.0), false)
+    w.hurt(hive, 1)
+    apply_damage(mut w)
+    assert kinds(w) == [Kind.Hive]
+    assert w.game.score == 0
+}
+
+test "an enemy destroyed twice in one frame scores once" {
+    let w = quiet()
+    let h = spawn_enemy(mut w, .Harvester, false, vec2(500.0, 0.0), false)
+    w.hurt(h, LETHAL)
+    w.hurt(h, LETHAL)
+    apply_damage(mut w)
+    assert w.game.score == Kind.Harvester.score()
+    assert w.game.combo == 1
+}
+
+/// The ship and an enemy in the same place.
+priv fn ram(invincible: bool) -> World {
+    let at = vec2(500.0, 0.0)
+    let w = with_ship(at)
+    if invincible { w.game.grant_power(.Invincible) }
+    let _ = spawn_enemy(mut w, .Harvester, false, at, false)
+    player_collisions(mut w)
+    w
+}
+
+test "an invincible ship rams enemies without being hit" {
+    let plain = ram(false)
+    assert plain.player_hits == 1 && plain.damage.len() == 1
+    let gold = ram(true)
+    assert gold.player_hits == 0 && gold.damage.len() == 1
+}
+
+test "a Miner lays a mine that detonates when lured into an enemy" {
+    let w = quiet()
+    let at = vec2(600.0, 40.0)
+    let _ = spawn_enemy(mut w, .Miner, false, at, false)
+    w.enemies[0].timer = 0.0
+    // The Miner drops a mine when its timer expires.
+    enemy_ai(mut w)
+    assert w.mines.len() == 1
+    assert w.mines[0].arm > 0.0
+    // A freshly laid mine does not trip on the Miner right on top of it.
+    update_mines(mut w)
+    assert w.mines.len() == 1
+
+    // Move the Miner away, arm the mine, and lure a Wraith into it.
+    w.enemies[0].pos.x = 2000.0
+    w.mines[0].arm = 0.0
+    let wraith = spawn_enemy(mut w, .Wraith, false, at.add(vec2(8.0, 0.0)), false)
+    update_mines(mut w)
+    assert w.mines.is_empty()
+    assert w.damage.len() == 1
+    assert w.damage[0].enemy == wraith
+    assert w.damage[0].amount == MINE_DAMAGE
+}
+
+test "shooting a mine scores and blasts nearby enemies" {
+    let w = quiet()
+    let at = vec2(800.0, 50.0)
+    let _ = spawn_mine(mut w, at, Vec2 {})
+    let close = spawn_enemy(mut w, .Harvester, false, at.add(vec2(0.0, 50.0)), false)
+    w.bolts.push(Bolt { pos: at, life: 0.3 })
+    update_bolts(mut w)
+    assert w.mines.is_empty()
+    assert w.bolts.is_empty()
+    assert w.game.score == MINE_SCORE
+    assert w.damage.len() == 1
+    assert w.damage[0].enemy == close
+    assert w.damage[0].amount == MINE_DAMAGE
+}
+
+test "a wide beam passes through and hits each enemy once" {
+    let w = quiet()
+    let at = vec2(800.0, 50.0)
+    let _ = spawn_enemy(mut w, .Hive, false, at, false)
+    let _ = spawn_enemy(mut w, .Hive, false, at.add(vec2(20.0, 0.0)), false)
+    w.bolts.push(Bolt { pos: at, life: 0.3, wide: true })
+    update_bolts(mut w)
+    update_bolts(mut w)
+    assert w.damage.len() == 2
+    assert w.bolts.len() == 1
+}
+
+test "a smart bomb clears the screen and nothing beyond it" {
+    let w = with_ship(vec2(X, 0.0))
+    w.cam.x = X
+    let _ = spawn_enemy(mut w, .Harvester, false, vec2(X + 300.0, 0.0), false)
+    let _ = spawn_enemy(mut w, .Harvester, false, vec2(X + 3000.0, 0.0), false)
+    let _ = spawn_mine(mut w, vec2(X - 200.0, 0.0), Vec2 {})
+    w.input.bomb = true
+    fire_weapons(mut w)
+    apply_damage(mut w)
+    assert w.enemies.len() == 1
+    assert w.mines.is_empty()
+    // The bomb takes mines away without scoring them.
+    assert w.game.score == Kind.Harvester.score()
+    assert w.game.bombs == START_BOMBS - 1
+}
+
+test "a missile turns towards the nearest enemy" {
+    let w = quiet()
+    let e = spawn_enemy(mut w, .Hive, false, vec2(X, 400.0), false)
+    w.missiles.push(Missile { pos: vec2(X, 0.0), vel: vec2(400.0, 0.0) })
+    w.dt = 0.05
+    update_missiles(mut w)
+    assert w.missiles[0].target == .Some(e)
+    assert w.missiles[0].vel.y > 0.0
+}
+
+test "a time warp slows enemies and their shots but not mines or the ship" {
+    let w = with_ship(vec2(X, 0.0))
+    let v = vec2(100.0, 0.0)
+    if w.player is .Some(p) { w.player = .Some(Player { vel: v, ..p }) }
+    let _ = spawn_enemy(mut w, .Hive, false, vec2(X, 0.0), false)
+    w.enemies[0].vel = v
+    w.shots.push(EShot { pos: vec2(X, 0.0), vel: v })
+    let _ = spawn_mine(mut w, vec2(X, 0.0), v)
+    w.game.grant_power(.TimeWarp)
+    w.dt = 1.0
+    integrate(mut w)
+    assert near(w.enemies[0].pos.x, X + 40.0, 0.01)
+    assert near(w.shots[0].pos.x, X + 40.0, 0.01)
+    assert near(w.mines[0].pos.x, X + 100.0, 0.01)
+    let .Some(p) = w.player else {
+        assert false
+        return
+    }
+    assert near(p.pos.x, X + 100.0, 0.01)
+    // The snapshot others read is from before the move.
+    assert w.ps.pos.x == X
+}
+
+// --- Colonists ---------------------------------------------------------------------------------
+
+test "a falling colonist is caught, then set down" {
+    let w = world_at(vec2(X, 100.0))
+    let c = add_colonist(mut w, .Falling, 90.0, 200.0)
+    update_colonists(mut w)
+    assert state_of(w, c) == .Some(.Carried)
+    assert w.game.score == 500
+    // Still carried while the ship is high up.
+    update_colonists(mut w)
+    assert state_of(w, c) == .Some(.Carried)
+    // Flying low sets the colonist down.
+    w.ps.pos = vec2(X, height(X) + 20.0)
+    update_colonists(mut w)
+    assert state_of(w, c) == .Some(.Walking)
+    assert w.game.score == 1000
+}
+
+test "a short fall is survived, a long one is not" {
+    let w = world_at(vec2(X + 2000.0, 200.0))
+    let ground = standing(X)
+    let low = add_colonist(mut w, .Falling, ground - 1.0, ground + SAFE_FALL - 10.0)
+    let high = add_colonist(mut w, .Falling, ground - 1.0, ground + SAFE_FALL + 60.0)
+    update_colonists(mut w)
+    assert state_of(w, low) == .Some(.Walking)
+    assert state_of(w, high) == .None
+    assert w.game.score == 250
+}
+
+test "a colonist falls when their captor is gone" {
+    let w = world_at(vec2(X + 2000.0, 200.0))
+    let c = add_colonist(mut w, .Abducted(999), 120.0, 0.0)
+    update_colonists(mut w)
+    assert state_of(w, c) == .Some(.Falling)
+    assert w.colonists[0].fall_from == 120.0
+}
+
+test "a magnet snatches a colonist and pulls them in but leaves walkers" {
+    let w = world_at(vec2(X, 400.0))
+    w.game.grant_power(.Magnet)
+    let captor = spawn_enemy(mut w, .Harvester, false, vec2(X, 224.0), false)
+    let held = add_colonist(mut w, .Abducted(captor), 200.0, 0.0)
+    let walker = add_colonist(mut w, .Walking, standing(X), 0.0)
+    update_colonists(mut w)
+    assert state_of(w, held) == .Some(.Falling)
+    assert state_of(w, walker) == .Some(.Walking)
+    // Pulled up to the ship and caught, despite gravity.
+    w.dt = 0.016
+    for _i in 0..60 { update_colonists(mut w) }
+    assert state_of(w, held) == .Some(.Carried)
+    assert state_of(w, walker) == .Some(.Walking)
+}
+
+test "colonists set down together are worth more" {
+    let ground = height(X)
+    let w = world_at(vec2(X, ground + 200.0))
+    let a = add_colonist(mut w, .Carried, 80.0, 0.0)
+    let b = add_colonist(mut w, .Carried, 80.0, 0.0)
+    update_colonists(mut w)
+    assert w.ps.carried == 2
+    assert w.game.score == 0
+    w.ps.pos.y = ground + 20.0
+    update_colonists(mut w)
+    assert state_of(w, a) == .Some(.Walking)
+    assert state_of(w, b) == .Some(.Walking)
+    assert w.game.score == 2 * 2 * SET_DOWN_POINTS
+    assert w.ps.carried == 0
+}
+
+test "colonists set down at a dome shelter inside for double points" {
+    let ground = height(X)
+    let w = world_at(vec2(X, ground + 20.0))
+    let home = spawn_dome(mut w, X + 40.0)
+    let _ = spawn_dome(mut w, X + 3000.0)
+    for _i in 0..3 { let _ = add_colonist(mut w, .Carried, 80.0, 0.0) }
+    update_colonists(mut w)
+    let inside: u32 = 0
+    let outside: u32 = 0
+    for c in w.colonists {
+        if c.state == .Sheltered(home) { inside += 1 }
+        if c.state is .Walking { outside += 1 }
+    }
+    assert inside == DOME_CAPACITY && outside == 3 - DOME_CAPACITY
+    assert w.domes[0].housed == DOME_CAPACITY
+    assert w.domes[1].housed == 0
+    // Three set down together are worth 3x each; those inside count double.
+    assert w.game.score == 3 * SET_DOWN_POINTS * (outside + inside * DOME_BONUS)
+
+    // The dome is full: the next one stays outside.
+    w.ps.pos.y = ground + 200.0
+    let late = add_colonist(mut w, .Carried, 80.0, 0.0)
+    update_colonists(mut w)
+    w.ps.pos.y = ground + 20.0
+    update_colonists(mut w)
+    assert state_of(w, late) == .Some(.Walking)
+    assert w.domes[0].housed == DOME_CAPACITY
+}
+
+test "the set-down bonus is capped" {
+    let w = world_at(vec2(X, height(X) + 20.0))
+    let n = CARRY_BONUS_MAX + 2
+    for _i in 0..n { let _ = add_colonist(mut w, .Carried, 80.0, 0.0) }
+    update_colonists(mut w)
+    assert w.game.score == n * CARRY_BONUS_MAX * SET_DOWN_POINTS
+}
+
+test "a carried colonist is dropped when the ship is lost" {
+    let w = world_at(vec2(X, 100.0))
+    let c = add_colonist(mut w, .Carried, 80.0, 0.0)
+    w.ps.alive = false
+    update_colonists(mut w)
+    assert state_of(w, c) == .Some(.Falling)
+}
+
+test "a flare rises, slows and burns out" {
+    let w = world_at(vec2(X, 100.0))
+    spawn_flare(mut w, vec2(X, standing(X)))
+    w.dt = 0.2
+    update_flares(mut w)
+    assert w.flares.len() == 1
+    let v = w.flares[0].vel.y
+    assert v > 0.0 && v < FLARE_SPEED
+    assert w.flares[0].life < FLARE_LIFE
+    assert !w.fx.is_empty()
+    w.dt = FLARE_LIFE
+    update_flares(mut w)
+    assert w.flares.is_empty()
+}
+
+// --- Domes and pickups -------------------------------------------------------------------------
+
+test "a new wave sends everyone back outside" {
+    let w = quiet()
+    let home = spawn_dome(mut w, 1600.0)
+    let a = spawn_colonist(mut w, 1600.0)
+    let b = spawn_colonist(mut w, 1600.0)
+    // The first run notes wave 1.
+    empty_domes(mut w)
+    w.domes[0].housed = 2
+    for c in mut w.colonists { c.state = .Sheltered(home) }
+    empty_domes(mut w)
+    // Same wave: still inside.
+    assert w.domes[0].housed == 2
+    w.game.wave += 1
+    empty_domes(mut w)
+    assert w.domes[0].housed == 0
+    assert state_of(w, a) == .Some(.Walking)
+    assert state_of(w, b) == .Some(.Walking)
+    // One each side of the dome.
+    assert w.colonists[0].pos.x < 1600.0 && w.colonists[1].pos.x > 1600.0
+}
+
+test "a turret shot damages the enemy it touches" {
+    let w = quiet()
+    let h = spawn_enemy(mut w, .Harvester, false, vec2(1600.0, 0.0), false)
+    w.turret_shots.push(TurretShot { id: 1, pos: vec2(1605.0, 3.0) })
+    w.turret_shots.push(TurretShot { id: 2, pos: vec2(1800.0, 0.0) })
+    update_turret_shots(mut w)
+    assert w.turret_shots.len() == 1 && w.turret_shots[0].id == 2
+    assert w.damage.len() == 1 && w.damage[0].enemy == h
+}
+
+test "only a full dome fires" {
+    let w = quiet()
+    let _ = spawn_dome(mut w, 1600.0)
+    let _ = spawn_enemy(mut w, .Harvester, false, vec2(1650.0, 0.0), false)
+    dome_turrets(mut w)
+    assert w.turret_shots.is_empty()
+    w.domes[0].housed = DOME_CAPACITY
+    dome_turrets(mut w)
+    assert w.turret_shots.len() == 1
+    // It then has to reload.
+    dome_turrets(mut w)
+    assert w.turret_shots.len() == 1
+}
+
+test "domes go with the planet" {
+    let w = quiet()
+    spawn_domes(mut w)
+    sync_domes_with_planet(mut w)
+    assert w.domes.len() == DOMES
+    w.game.phase = .Void
+    sync_domes_with_planet(mut w)
+    assert w.domes.is_empty()
+}
+
+test "a shield is caught by the ship" {
+    let w = world_at(vec2(X, 100.0))
+    let _ = spawn_pickup(mut w, vec2(X + 5.0, 105.0), .Shield)
+    update_pickups(mut w)
+    assert w.pickups.is_empty()
+    assert w.game.shields == 1
+}
+
+test "a full ship scores instead" {
+    let w = world_at(vec2(X, 100.0))
+    w.game.shields = SHIELD_MAX
+    let _ = spawn_pickup(mut w, vec2(X, 100.0), .Shield)
+    update_pickups(mut w)
+    assert w.game.shields == SHIELD_MAX
+    assert w.game.score == SHIELD_FULL_POINTS
+}
+
+test "a shield that reaches the ground is lost" {
+    let w = world_at(vec2(X + 2000.0, 100.0))
+    let _ = spawn_pickup(mut w, vec2(X, height(X) + 1.0), .Shield)
+    let high = spawn_pickup(mut w, vec2(X, height(X) + 100.0), .Shield)
+    update_pickups(mut w)
+    assert w.pickups.len() == 1 && w.pickups[0].id == high
+    assert w.game.shields == 0
+}
+
+test "catching a powerup starts it" {
+    let w = world_at(vec2(X, 100.0))
+    let _ = spawn_pickup(mut w, vec2(X, 100.0), .Power(.WideBeam))
+    update_pickups(mut w)
+    assert w.pickups.is_empty()
+    assert w.game.power_on(.WideBeam)
+    assert !w.game.power_on(.Speed)
+    assert w.game.shields == 0
+}
+
+test "a magnet pulls pickups in" {
+    let w = world_at(vec2(X, 300.0))
+    let _ = spawn_pickup(mut w, vec2(X + 200.0, 300.0), .Shield)
+    let _ = spawn_pickup(mut w, vec2(X + MAGNET_REACH + 50.0, 300.0), .Shield)
+    update_pickups(mut w)
+    assert w.pickups[0].vel.y == -SHIELD_FALL
+    w.game.grant_power(.Magnet)
+    update_pickups(mut w)
+    assert w.pickups[0].vel.sub(vec2(-MAGNET_PULL, 0.0)).len() < 0.01
+    // Out of reach.
+    assert w.pickups[1].vel.y == -SHIELD_FALL
+}
+
+// --- Waves -------------------------------------------------------------------------------------
+
+test "losing the last colonist destroys the planet, and surviving rebuilds it" {
+    let w = with_ship(vec2(X, 0.0))
+    w.game.wave_state = .Active
+    let _ = spawn_enemy(mut w, .Hive, false, vec2(X, 0.0), false)
+    run_waves(mut w)
+    assert w.game.phase is .Void
+    assert w.game.void_waves_left == VOID_WAVES
+    w.enemies.clear()
+    for _i in 0..VOID_WAVES {
+        w.game.wave_state = .Active
+        run_waves(mut w)
+    }
+    assert w.game.phase is .Planet
+    assert w.colonists.len() == COLONISTS
+    assert w.domes.len() == DOMES
+}
+
+test "a wave is not cleared while its last enemy is arriving" {
+    let w = with_ship(vec2(X, 0.0))
+    spawn_colonists(mut w)
+    w.game.wave_state = .Active
+    w.queue.push(Arrival { at: 0.0, kind: .Hive })
+    run_waves(mut w)
+    assert w.enemies.len() == 1
+    assert w.game.wave == 1
+    w.enemies.clear()
+    run_waves(mut w)
+    assert w.game.wave == 2
+}
+
+// --- Effects -----------------------------------------------------------------------------------
+
+test "effects make particles that burn out" {
+    let w = quiet()
+    w.effect(vec2(X, 0.0), C_RED, .Explosion)
+    w.effect(vec2(X, 0.0), C_RED, .Score(500))
+    spawn_fx(mut w)
+    assert w.fx.is_empty()
+    assert w.particles.len() == 27
+    assert w.popups.len() == 1 && w.popups[0].text() == "500"
+    w.dt = 2.0
+    update_particles(mut w)
+    update_popups(mut w)
+    assert w.particles.is_empty() && w.popups.is_empty()
+}
+
+test "under load only the decorative effects are dropped" {
+    let w = quiet()
+    for _i in 0..60 { w.effect(vec2(X, 0.0), C_RED, .Explosion) }
+    w.effect(vec2(X, 0.0), C_RED, .Smoke)
+    w.effect(vec2(X, 0.0), C_RED, .Trail(Vec2 {}))
+    spawn_fx(mut w)
+    assert w.particles.len() == 60 * 27
+}
+
+test "each sound plays at most once a frame" {
+    let w = quiet()
+    w.play(.ExplodeSmall)
+    w.play(.Laser)
+    w.play(.ExplodeSmall)
+    assert take_sounds(mut w) == [Sfx.ExplodeSmall, Sfx.Laser]
+    assert take_sounds(mut w).is_empty()
+}

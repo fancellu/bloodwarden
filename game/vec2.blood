@@ -1,0 +1,68 @@
+//! Two-component vectors, and the few float helpers `std` does not have.
+namespace bloodwarden
+
+pub const TAU: f32 = std.f32.TAU
+pub const PI: f32 = std.f32.PI
+
+@repr(C) @derive(Copy, Eq)
+pub struct Vec2 {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+@inline
+pub fn vec2(x: f32, y: f32) -> Vec2 { Vec2 { x, y } }
+
+/// Unit vector at `angle` radians.
+pub fn Vec2.from_angle(angle: f32) -> Vec2 { vec2(std.f32.cos(angle), std.f32.sin(angle)) }
+
+@inline
+pub fn Vec2.add(a: Vec2, b: Vec2) -> Vec2 { vec2(a.x + b.x, a.y + b.y) }
+
+@inline
+pub fn Vec2.sub(a: Vec2, b: Vec2) -> Vec2 { vec2(a.x - b.x, a.y - b.y) }
+
+@inline
+pub fn Vec2.scale(a: Vec2, k: f32) -> Vec2 { vec2(a.x * k, a.y * k) }
+
+@inline
+pub fn Vec2.len(a: Vec2) -> f32 { std.f32.sqrt(a.x * a.x + a.y * a.y) }
+
+pub fn Vec2.lerp(a: Vec2, b: Vec2, t: f32) -> Vec2 { vec2(lerp(a.x, b.x, t), lerp(a.y, b.y, t)) }
+
+/// The unit vector along `a`, or `fallback` when `a` has no direction.
+pub fn Vec2.unit_or(a: Vec2, fallback: Vec2) -> Vec2 {
+    let n = a.len()
+    if n > 0.000001 { a.scale(1.0 / n) } else { fallback }
+}
+
+pub fn Vec2.unit_or_zero(a: Vec2) -> Vec2 { a.unit_or(Vec2 {}) }
+
+/// `a`, shortened to `max` if it is longer.
+pub fn Vec2.clamp_len(a: Vec2, max: f32) -> Vec2 {
+    let n = a.len()
+    if n > max { a.scale(max / n) } else { a }
+}
+
+pub fn Vec2.angle(a: Vec2) -> f32 { std.f32.atan2(a.y, a.x) }
+
+/// Signed angle that turns `a` onto `b`.
+pub fn Vec2.angle_to(a: Vec2, b: Vec2) -> f32 {
+    std.f32.atan2(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y)
+}
+
+pub fn Vec2.rotate(a: Vec2, angle: f32) -> Vec2 {
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    vec2(a.x * c - a.y * s, a.x * s + a.y * c)
+}
+
+@inline
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// True for half of every pair of ticks at `rate` ticks a second, starting with true.
+pub fn even_tick(t: f32, rate: f32) -> bool { (t * rate).to_u32() % 2 == 0 }
+
+/// 1 for positive (and zero) values, -1 for negative ones, as Rust's `signum`.
+@inline
+pub fn sign_of(x: f32) -> f32 { std.f32.copysign(1.0, x) }

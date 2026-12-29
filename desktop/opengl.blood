@@ -1,0 +1,436 @@
+//! `bloodwarden.Gpu` on OpenGL 3.3.
+//!
+//! Windows' `opengl32.dll` only exports OpenGL 1.1. Everything newer is looked up by name once there
+//! is a context, and called through its address (`@indirect`).
+namespace bloodwarden.desktop
+
+pub extern service Gl {
+    fn create_context(dc: u64) -> u64 = "wglCreateContext"
+    fn make_current(dc: u64, context: u64) -> i32 = "wglMakeCurrent"
+    fn proc(name: std.ffi.CStr) -> u64 = "wglGetProcAddress"
+    fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor"
+    fn clear(what: u32) = "glClear"
+    fn enable(what: u32) = "glEnable"
+    fn disable(what: u32) = "glDisable"
+    fn blend_func(from: u32, to: u32) = "glBlendFunc"
+    fn viewport(x: i32, y: i32, w: i32, h: i32) = "glViewport"
+    fn draw_arrays(shape: u32, first: i32, count: i32) = "glDrawArrays"
+    fn bind_texture(kind: u32, texture: u32) = "glBindTexture"
+    fn gen_textures(n: i32, mut texture: u32) = "glGenTextures"
+    fn delete_textures(n: i32, mut texture: u32) = "glDeleteTextures"
+    fn tex_image(kind: u32, level: i32, inner: i32, w: i32, h: i32, border: i32, format: u32, of: u32, @ptr pixels: Option<[u8]>) = "glTexImage2D"
+    fn tex_sub_image(kind: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, of: u32, @ptr pixels: [u8]) = "glTexSubImage2D"
+    fn tex_parameter(kind: u32, name: u32, value: i32) = "glTexParameteri"
+    fn pixel_store(name: u32, value: i32) = "glPixelStorei"
+    fn read_pixels(x: i32, y: i32, w: i32, h: i32, format: u32, of: u32, @ptr mut pixels: [u8]) = "glReadPixels"
+    fn error() -> u32 = "glGetError"
+}
+
+/// OpenGL 3.3 functions, by address.
+pub extern service Gl3 {
+    @indirect fn create_context(f: u64, dc: u64, share: u64, @ptr attributes: [i32]) -> u64
+    @indirect fn swap_interval(f: u64, frames: i32) -> i32
+    @indirect fn call1(f: u64, a: u32)
+    @indirect fn call2(f: u64, a: u32, b: u32)
+    @indirect fn attribute(f: u64, slot: u32, size: i32, of: u32, normalised: u8, stride: i32, offset: u64)
+    @indirect fn gen(f: u64, n: i32, mut name: u32)
+    @indirect fn delete(f: u64, n: i32, mut name: u32)
+    @indirect fn buffer_data(f: u64, kind: u32, size: i64, @ptr data: [bloodwarden.Vertex], usage: u32)
+    @indirect fn make_shader(f: u64, kind: u32) -> u32
+    @indirect fn make_program(f: u64) -> u32
+    @indirect fn shader_source(f: u64, shader: u32, count: i32, @ptr sources: [u64], lengths: u64)
+    @indirect fn get_int(f: u64, object: u32, name: u32, mut value: i32)
+    @indirect fn get_log(f: u64, object: u32, max: i32, mut length: i32, @ptr mut text: [u8])
+    @indirect fn uniform_location(f: u64, program: u32, name: std.ffi.CStr) -> i32
+    @indirect fn uniform_int(f: u64, location: i32, value: i32)
+    @indirect fn uniform4(f: u64, location: i32, x: f32, y: f32, z: f32, w: f32)
+    @indirect fn color4(f: u64, r: f32, g: f32, b: f32, a: f32)
+    @indirect fn tex_image3(f: u64, kind: u32, level: i32, inner: i32, w: i32, h: i32, d: i32, border: i32, format: u32, of: u32, @ptr pixels: [f32])
+    @indirect fn frame_texture(f: u64, target: u32, slot: u32, kind: u32, texture: u32, level: i32)
+    @indirect fn frame_buffer(f: u64, target: u32, slot: u32, kind: u32, buffer: u32)
+    @indirect fn smooth_storage(f: u64, kind: u32, samples: i32, inner: u32, w: i32, h: i32)
+    @indirect fn blit(f: u64, x0: i32, y0: i32, x1: i32, y1: i32, a0: i32, b0: i32, a1: i32, b1: i32, mask: u32, filter: u32)
+    @indirect fn status(f: u64, target: u32) -> u32
+}
+
+/// Addresses of the functions above.
+pub struct GlProcs {
+    active_texture: u64
+    attach_shader: u64
+    bind_buffer: u64
+    bind_framebuffer: u64
+    bind_renderbuffer: u64
+    bind_vertex_array: u64
+    blend_color: u64
+    blit_framebuffer: u64
+    buffer_data: u64
+    check_framebuffer: u64
+    compile_shader: u64
+    create_program: u64
+    create_shader: u64
+    delete_framebuffers: u64
+    delete_renderbuffers: u64
+    enable_attribute: u64
+    framebuffer_renderbuffer: u64
+    framebuffer_texture: u64
+    gen_buffers: u64
+    gen_framebuffers: u64
+    gen_renderbuffers: u64
+    gen_vertex_arrays: u64
+    get_program_log: u64
+    get_program: u64
+    get_shader_log: u64
+    get_shader: u64
+    get_uniform_location: u64
+    link_program: u64
+    renderbuffer_storage: u64
+    shader_source: u64
+    tex_image3: u64
+    uniform1i: u64
+    uniform4f: u64
+    use_program: u64
+    vertex_attribute: u64
+}
+
+priv fn GlProcs.load() -> GlProcs needs { Gl } {
+    GlProcs {
+        active_texture: Gl.proc(c"glActiveTexture")
+        attach_shader: Gl.proc(c"glAttachShader")
+        bind_buffer: Gl.proc(c"glBindBuffer")
+        bind_framebuffer: Gl.proc(c"glBindFramebuffer")
+        bind_renderbuffer: Gl.proc(c"glBindRenderbuffer")
+        bind_vertex_array: Gl.proc(c"glBindVertexArray")
+        blend_color: Gl.proc(c"glBlendColor")
+        blit_framebuffer: Gl.proc(c"glBlitFramebuffer")
+        buffer_data: Gl.proc(c"glBufferData")
+        check_framebuffer: Gl.proc(c"glCheckFramebufferStatus")
+        compile_shader: Gl.proc(c"glCompileShader")
+        create_program: Gl.proc(c"glCreateProgram")
+        create_shader: Gl.proc(c"glCreateShader")
+        delete_framebuffers: Gl.proc(c"glDeleteFramebuffers")
+        delete_renderbuffers: Gl.proc(c"glDeleteRenderbuffers")
+        enable_attribute: Gl.proc(c"glEnableVertexAttribArray")
+        framebuffer_renderbuffer: Gl.proc(c"glFramebufferRenderbuffer")
+        framebuffer_texture: Gl.proc(c"glFramebufferTexture2D")
+        gen_buffers: Gl.proc(c"glGenBuffers")
+        gen_framebuffers: Gl.proc(c"glGenFramebuffers")
+        gen_renderbuffers: Gl.proc(c"glGenRenderbuffers")
+        gen_vertex_arrays: Gl.proc(c"glGenVertexArrays")
+        get_program_log: Gl.proc(c"glGetProgramInfoLog")
+        get_program: Gl.proc(c"glGetProgramiv")
+        get_shader_log: Gl.proc(c"glGetShaderInfoLog")
+        get_shader: Gl.proc(c"glGetShaderiv")
+        get_uniform_location: Gl.proc(c"glGetUniformLocation")
+        link_program: Gl.proc(c"glLinkProgram")
+        renderbuffer_storage: Gl.proc(c"glRenderbufferStorageMultisample")
+        shader_source: Gl.proc(c"glShaderSource")
+        tex_image3: Gl.proc(c"glTexImage3D")
+        uniform1i: Gl.proc(c"glUniform1i")
+        uniform4f: Gl.proc(c"glUniform4f")
+        use_program: Gl.proc(c"glUseProgram")
+        vertex_attribute: Gl.proc(c"glVertexAttribPointer")
+    }
+}
+
+/// Creates an OpenGL 3.3 context for the window and makes it current. `None` when the graphics driver
+/// has nothing that new.
+pub fn open_gl(w: Window) -> Option<GlProcs> needs { Gl, Gl3 } {
+    // Asking for a modern context takes a function that only an old one can look up.
+    let old = Gl.create_context(w.dc)
+    if old == 0 || Gl.make_current(w.dc, old) == 0 { return .None }
+    let create = Gl.proc(c"wglCreateContextAttribsARB")
+    if create == 0 { return .None }
+    // Version 3.3, core profile.
+    let wanted: [i32; 7] = [0x2091, 3, 0x2092, 3, 0x9126, 1, 0]
+    let context = Gl3.create_context(create, w.dc, 0, wanted)
+    if context == 0 || Gl.make_current(w.dc, context) == 0 { return .None }
+    let pace = Gl.proc(c"wglSwapIntervalEXT")
+    if pace != 0 { let _ = Gl3.swap_interval(pace, 1) }
+    .Some(GlProcs.load())
+}
+
+const TEXTURE_2D: u32 = 0x0DE1
+const TEXTURE_3D: u32 = 0x806F
+const FRAMEBUFFER: u32 = 0x8D40
+const READ_FRAMEBUFFER: u32 = 0x8CA8
+const DRAW_FRAMEBUFFER: u32 = 0x8CA9
+const RENDERBUFFER: u32 = 0x8D41
+const COLOR_SLOT: u32 = 0x8CE0
+const ARRAY_BUFFER: u32 = 0x8892
+const SRGB_WRITES: u32 = 0x8DB9
+const BLEND: u32 = 0x0BE2
+const TRIANGLES: u32 = 4
+const COLOR_BIT: u32 = 0x4000
+const LINEAR: i32 = 0x2601
+const CLAMP: i32 = 0x812F
+const RED: u32 = 0x1903
+const RGB: u32 = 0x1907
+const RGBA: u32 = 0x1908
+const BYTES: u32 = 0x1401
+const FLOATS: u32 = 0x1406
+const SAMPLES: i32 = 4
+
+/// A picture to draw into: its texture, and the frame buffers for its plain and smooth sides.
+@derive(Copy)
+priv struct Target {
+    texture: u32
+    plain: u32
+    smooth: u32 = 0
+    storage: u32 = 0
+    w: i32
+    h: i32
+}
+
+/// What the layer below has to remember between calls.
+priv struct GlMemory {
+    targets: Vec<Target> = []
+    /// Each program, and where its `u_place` is.
+    programs: Vec<(u32, i32)> = []
+    place: i32 = -1
+}
+
+priv fn GlMemory.target(m: GlMemory, id: u32) -> Option<Target> {
+    for t in m.targets { if t.texture == id { return .Some(t) } }
+    .None
+}
+
+pub layer Gpu.OpenGl(p: view GlProcs): bloodwarden.Gpu needs { Gl, Gl3, std.sys.Stdio } {
+    let memory: std.sync.Mutex<GlMemory> = std.sync.Mutex.new(GlMemory {})
+    let _buffer: u32 = vertex_buffer(p)
+
+    fn program(vertex: str, fragment: str) -> u32 {
+        let id = link(p, vertex, fragment)
+        let place = Gl3.uniform_location(p.get_uniform_location, id, c"u_place")
+        memory.with { mut m => m.programs.push((id, place)) }
+        id
+    }
+
+    fn target(width: u32, height: u32, format: u32, smooth: bool) -> u32 {
+        let t = make_target(p, width.to_i32(), height.to_i32(), format, smooth)
+        memory.with { mut m => m.targets.push(t) }
+        t.texture
+    }
+
+    fn drop_target(target: u32) {
+        let found = memory.with { mut m =>
+            let t = m.target(target)
+            m.targets.retain { o => o.texture != target }
+            t
+        }
+        if found is .Some(t) { free_target(p, t) }
+    }
+
+    fn resolve(target: u32) {
+        let .Some(t) = memory.with({ mut m => m.target(target) }) else { return }
+        if t.smooth == 0 { return }
+        Gl3.call2(p.bind_framebuffer, READ_FRAMEBUFFER, t.smooth)
+        Gl3.call2(p.bind_framebuffer, DRAW_FRAMEBUFFER, t.plain)
+        Gl3.blit(p.blit_framebuffer, 0, 0, t.w, t.h, 0, 0, t.w, t.h, COLOR_BIT, 0x2600)
+    }
+
+    fn atlas(size: u32) -> u32 {
+        let id = make_texture(p, TEXTURE_2D)
+        let n = size.to_i32()
+        Gl.pixel_store(0x0CF5, 1)
+        // The driver would leave whatever was in memory.
+        let blank = Vec.filled<u8>(size.to_u64() * size.to_u64(), 0)
+        Gl.tex_image(TEXTURE_2D, 0, 0x8229, n, n, 0, RED, BYTES, .Some(blank))
+        id
+    }
+
+    fn patch(atlas: u32, x: u32, y: u32, width: u32, height: u32, pixels: [u8]) {
+        Gl.bind_texture(TEXTURE_2D, atlas)
+        Gl.tex_sub_image(TEXTURE_2D, 0, x.to_i32(), y.to_i32(), width.to_i32(), height.to_i32(), RED, BYTES, pixels)
+    }
+
+    fn table(size: u32, texels: [f32]) -> u32 {
+        // The table keeps unit 1 to itself.
+        Gl3.call1(p.active_texture, 0x84C1)
+        let id = make_texture(p, TEXTURE_3D)
+        let n = size.to_i32()
+        Gl.tex_parameter(TEXTURE_3D, 0x8072, CLAMP)
+        Gl3.tex_image3(p.tex_image3, TEXTURE_3D, 0, 0x881A, n, n, n, 0, RGBA, FLOATS, texels)
+        Gl3.call1(p.active_texture, 0x84C0)
+        id
+    }
+
+    fn begin(target: u32, width: u32, height: u32) {
+        let t = memory.with { mut m => m.target(target) }
+        let frame = if t is .Some(found) { found.plain } else { 0 }
+        aim(p, frame, width, height)
+    }
+
+    fn begin_smooth(target: u32, width: u32, height: u32) {
+        let t = memory.with { mut m => m.target(target) }
+        let frame: u32 = 0
+        if t is .Some(found) { frame = if found.smooth != 0 { found.smooth } else { found.plain } }
+        aim(p, frame, width, height)
+        Gl.clear_color(0.0, 0.0, 0.0, 1.0)
+        Gl.clear(COLOR_BIT)
+    }
+
+    fn use_program(program: u32) {
+        Gl3.call1(p.use_program, program)
+        memory.with { mut m =>
+            for e in m.programs { if e.0 == program { m.place = e.1 } }
+        }
+    }
+
+    fn bind(unit: u32, texture: u32) {
+        Gl3.call1(p.active_texture, 0x84C0 + unit)
+        Gl.bind_texture(if unit == 1 { TEXTURE_3D } else { TEXTURE_2D }, texture)
+        Gl3.call1(p.active_texture, 0x84C0)
+    }
+
+    fn place(x: f32, y: f32, z: f32, w: f32) {
+        let at = memory.with { mut m => m.place }
+        Gl3.uniform4(p.uniform4f, at, x, y, z, w)
+    }
+
+    fn blend(mode: u32, k: f32) {
+        if mode == bloodwarden.BLEND_OFF {
+            Gl.disable(BLEND)
+            return
+        }
+        Gl.enable(BLEND)
+        if mode == bloodwarden.BLEND_ALPHA {
+            Gl.blend_func(0x0302, 0x0303)
+        } else {
+            Gl3.color4(p.blend_color, k, k, k, k)
+            Gl.blend_func(0x8001, 0x8002)
+        }
+    }
+
+    fn draw(triangles: [bloodwarden.Vertex]) {
+        if triangles.len() == 0 { return }
+        let size = triangles.len() * std.mem.size_of<bloodwarden.Vertex>()
+        Gl3.buffer_data(p.buffer_data, ARRAY_BUFFER, size.to_i64(), triangles, 0x88E0)
+        Gl.draw_arrays(TRIANGLES, 0, triangles.len().to_i32())
+    }
+
+    fn fill() { Gl.draw_arrays(TRIANGLES, 0, 3) }
+}
+
+/// The one vertex buffer, set up for `Vertex` and left bound.
+priv fn vertex_buffer(p: GlProcs) -> u32 needs { Gl3 } {
+    let array: u32 = 0
+    Gl3.gen(p.gen_vertex_arrays, 1, mut array)
+    Gl3.call1(p.bind_vertex_array, array)
+    let buffer: u32 = 0
+    Gl3.gen(p.gen_buffers, 1, mut buffer)
+    Gl3.call2(p.bind_buffer, ARRAY_BUFFER, buffer)
+    let stride = std.mem.size_of<bloodwarden.Vertex>().to_i32()
+    Gl3.attribute(p.vertex_attribute, 0, 3, FLOATS, 0, stride, 0)
+    Gl3.attribute(p.vertex_attribute, 1, 2, FLOATS, 0, stride, 12)
+    Gl3.attribute(p.vertex_attribute, 2, 4, FLOATS, 0, stride, 20)
+    for i in 0u32..3 { Gl3.call1(p.enable_attribute, i) }
+    buffer
+}
+
+/// Points drawing at a frame buffer; 0 is the window.
+priv fn aim(p: GlProcs, frame: u32, width: u32, height: u32) needs { Gl, Gl3 } {
+    Gl3.call2(p.bind_framebuffer, FRAMEBUFFER, frame)
+    Gl.viewport(0, 0, width.to_i32(), height.to_i32())
+    // The renderer does its own conversion for the window; sRGB targets are converted by the card.
+    if frame == 0 { Gl.disable(SRGB_WRITES) } else { Gl.enable(SRGB_WRITES) }
+}
+
+/// A new texture, bound, that is smooth when stretched and does not repeat.
+priv fn make_texture(_p: GlProcs, kind: u32) -> u32 needs { Gl } {
+    let id: u32 = 0
+    Gl.gen_textures(1, mut id)
+    Gl.bind_texture(kind, id)
+    Gl.tex_parameter(kind, 0x2800, LINEAR)
+    Gl.tex_parameter(kind, 0x2801, LINEAR)
+    Gl.tex_parameter(kind, 0x2802, CLAMP)
+    Gl.tex_parameter(kind, 0x2803, CLAMP)
+    id
+}
+
+priv fn make_target(p: GlProcs, w: i32, h: i32, format: u32, smooth: bool) -> Target needs { Gl, Gl3 } {
+    let inner: i32 = match format {
+        bloodwarden.FORMAT_HDR => 0x881A
+        bloodwarden.FORMAT_BLOOM => 0x8C3A
+        _ => 0x8C43
+    }
+    let shape = if format == bloodwarden.FORMAT_BLOOM { RGB } else { RGBA }
+    let of = if format == bloodwarden.FORMAT_SRGB { BYTES } else { FLOATS }
+    let texture = make_texture(p, TEXTURE_2D)
+    Gl.tex_image(TEXTURE_2D, 0, inner, w, h, 0, shape, of, .None)
+    let plain: u32 = 0
+    Gl3.gen(p.gen_framebuffers, 1, mut plain)
+    Gl3.call2(p.bind_framebuffer, FRAMEBUFFER, plain)
+    Gl3.frame_texture(p.framebuffer_texture, FRAMEBUFFER, COLOR_SLOT, TEXTURE_2D, texture, 0)
+    if !smooth { return Target { texture, plain, w, h } }
+
+    let storage: u32 = 0
+    Gl3.gen(p.gen_renderbuffers, 1, mut storage)
+    Gl3.call2(p.bind_renderbuffer, RENDERBUFFER, storage)
+    Gl3.smooth_storage(p.renderbuffer_storage, RENDERBUFFER, SAMPLES, inner.to_u32(), w, h)
+    let frame: u32 = 0
+    Gl3.gen(p.gen_framebuffers, 1, mut frame)
+    Gl3.call2(p.bind_framebuffer, FRAMEBUFFER, frame)
+    Gl3.frame_buffer(p.framebuffer_renderbuffer, FRAMEBUFFER, COLOR_SLOT, RENDERBUFFER, storage)
+    let t = Target { texture, plain, smooth: frame, storage, w, h }
+    if Gl3.status(p.check_framebuffer, FRAMEBUFFER) == 0x8CD5 { return t }
+    // This card cannot smooth this format: draw on the plain side instead.
+    Gl3.delete(p.delete_framebuffers, 1, mut frame)
+    Gl3.delete(p.delete_renderbuffers, 1, mut storage)
+    Target { smooth: 0, storage: 0, ..t }
+}
+
+priv fn free_target(p: GlProcs, t: Target) needs { Gl, Gl3 } {
+    let old = t
+    Gl3.delete(p.delete_framebuffers, 1, mut old.plain)
+    if old.smooth != 0 {
+        Gl3.delete(p.delete_framebuffers, 1, mut old.smooth)
+        Gl3.delete(p.delete_renderbuffers, 1, mut old.storage)
+    }
+    Gl.delete_textures(1, mut old.texture)
+}
+
+/// Compiles and links a program. A mistake in a shader is a bug in the game, so it stops with the
+/// driver's explanation.
+priv fn link(p: GlProcs, vertex: str, fragment: str) -> u32 needs { Gl3, std.sys.Stdio } {
+    let id = Gl3.make_program(p.create_program)
+    Gl3.call2(p.attach_shader, id, compile(p, 0x8B31, vertex))
+    Gl3.call2(p.attach_shader, id, compile(p, 0x8B30, fragment))
+    Gl3.call1(p.link_program, id)
+    let ok: i32 = 0
+    Gl3.get_int(p.get_program, id, 0x8B82, mut ok)
+    if ok == 0 { explain(p.get_program_log, id) }
+    Gl3.call1(p.use_program, id)
+    Gl3.uniform_int(p.uniform1i, Gl3.uniform_location(p.get_uniform_location, id, c"u_tex0"), 0)
+    Gl3.uniform_int(p.uniform1i, Gl3.uniform_location(p.get_uniform_location, id, c"u_tex1"), 1)
+    id
+}
+
+priv fn compile(p: GlProcs, kind: u32, source: str) -> u32 needs { Gl3, std.sys.Stdio } {
+    let id = Gl3.make_shader(p.create_shader, kind)
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str("#version 330 core\n$source") catch { std.Malformed { .. } => c"" }
+        let sources: [u64; 1] = [text.as_ptr()]
+        Gl3.shader_source(p.shader_source, id, 1, sources, 0)
+    }
+    Gl3.call1(p.compile_shader, id)
+    let ok: i32 = 0
+    Gl3.get_int(p.get_shader, id, 0x8B81, mut ok)
+    if ok == 0 { explain(p.get_shader_log, id) }
+    id
+}
+
+priv fn explain(log: u64, object: u32) needs { Gl3, std.sys.Stdio } {
+    let text = Vec.filled<u8>(2048, 0)
+    let n: i32 = 0
+    Gl3.get_log(log, object, 2048, mut n, mut text)
+    std.sys.Stdio.eprintln("shader: ${std.text.from_utf8_lossy(text.view_of()[0..n.to_u64()])}")
+    assert false
+}
+
+/// The window's picture as rows of RGB from the bottom up. Call between drawing and showing a frame.
+pub fn read_window(width: u32, height: u32) -> Vec<u8> needs { Gl } {
+    let out = Vec.filled<u8>(width.to_u64() * height.to_u64() * 3, 0)
+    Gl.pixel_store(0x0D05, 1)
+    Gl.read_pixels(0, 0, width.to_i32(), height.to_i32(), RGB, BYTES, mut out)
+    out
+}

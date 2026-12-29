@@ -1,0 +1,12 @@
+/// The browser version: a WebAssembly module that `public/host.js` runs. The browser's side of each
+/// `js_` function is in that file.
+Package {
+    name: "bloodwarden.web"
+    version: "0.1.0"
+    deps: [Dep { name: "bloodwarden" }]
+    caps: []
+    ffi: Ffi {
+        symbols: ["js_*", "game_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

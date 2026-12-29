@@ -1,0 +1,340 @@
+//! Turns a frame's triangles into a picture: the scene in high dynamic range, bloom, tonemapping,
+//! then the HUD on top. The passes and their numbers follow Bevy 0.20, so the game looks the same.
+//!
+//! It is written once, against the small `Gpu` service; OpenGL 3.3 and WebGL2 each provide one.
+namespace bloodwarden
+
+/// What the renderer asks of a graphics card. Programs, targets and textures are named by numbers
+/// the platform hands out; 0 is never one of them, except that target 0 is the window.
+pub service Gpu {
+    /// Compiles and links a program from GLSL without its `#version` line. It reads vertices at
+    /// locations 0 to 2 as `Vertex` lays them out; `u_tex0` and `u_tex1` read units 0 and 1.
+    fn program(vertex: str, fragment: str) -> u32
+    /// Makes a picture to draw into and read from. `format` is one of the `FORMAT_` numbers. A `smooth`
+    /// one also has a side with smoothed edges, where the platform can, to draw on first.
+    fn target(width: u32, height: u32, format: u32, smooth: bool) -> u32
+    fn drop_target(target: u32)
+    /// Copies the drawing on a target's smooth side to the side that is read.
+    fn resolve(target: u32)
+    /// A `size` x `size` single-channel texture, blank.
+    fn atlas(size: u32) -> u32
+    /// Replaces part of an atlas.
+    fn patch(atlas: u32, x: u32, y: u32, width: u32, height: u32, pixels: [u8])
+    /// A `size` cubed table of RGBA colours.
+    fn table(size: u32, texels: [f32]) -> u32
+    /// Draws into `target` from now on, all of it.
+    fn begin(target: u32, width: u32, height: u32)
+    /// The same, on its smooth side, starting from black.
+    fn begin_smooth(target: u32, width: u32, height: u32)
+    fn use_program(program: u32)
+    fn bind(unit: u32, texture: u32)
+    /// Sets the program's `u_place`.
+    fn place(x: f32, y: f32, z: f32, w: f32)
+    /// `BLEND_` mode; `k` is the weight of the new colour for `BLEND_MIX`.
+    fn blend(mode: u32, k: f32)
+    fn draw(triangles: [Vertex])
+    /// Draws one triangle that covers the target.
+    fn fill()
+}
+
+/// Half floats: any brightness.
+pub const FORMAT_HDR: u32 = 0
+/// Smaller floats without alpha, for blurring.
+pub const FORMAT_BLOOM: u32 = 1
+/// Eight bits, stored as sRGB.
+pub const FORMAT_SRGB: u32 = 2
+
+pub const BLEND_OFF: u32 = 0
+pub const BLEND_ALPHA: u32 = 1
+pub const BLEND_MIX: u32 = 2
+
+// --- Shaders -----------------------------------------------------------------------------------
+
+const SCENE_VERTEX: str = r"
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec4 a_color;
+uniform vec4 u_place;
+out float v_mode;
+out vec2 v_uv;
+out vec4 v_color;
+void main() {
+    v_mode = a_pos.z;
+    v_uv = a_uv;
+    v_color = a_color;
+    gl_Position = vec4(a_pos.xy * u_place.xy + u_place.zw, 0.0, 1.0);
+}
+"
+
+const SCENE_FRAGMENT: str = r"
+in float v_mode;
+in vec2 v_uv;
+in vec4 v_color;
+uniform sampler2D u_tex0;
+out vec4 o_color;
+void main() {
+    float a = 1.0;
+    if (v_mode > 1.5) {
+        a = texture(u_tex0, v_uv).r;
+    } else if (v_mode > 0.5) {
+        float d = clamp(1.0 - length(v_uv), 0.0, 1.0);
+        d = d * d * (3.0 - 2.0 * d);
+        a = d * d;
+    }
+    o_color = vec4(v_color.rgb, v_color.a * a);
+}
+"
+
+const FILL_VERTEX: str = r"
+out vec2 v_uv;
+void main() {
+    v_uv = vec2(gl_VertexID == 1 ? 2.0 : 0.0, gl_VertexID == 2 ? 2.0 : 0.0);
+    gl_Position = vec4(v_uv * 2.0 - 1.0, 0.0, 1.0);
+}
+"
+
+/// The 13 samples both downsampling passes read (Jimenez, Next Generation Post Processing in Call
+/// of Duty: Advanced Warfare).
+const TAPS: str = r"
+in vec2 v_uv;
+uniform sampler2D u_tex0;
+out vec4 o_color;
+#define TAP(x, y) textureOffset(u_tex0, v_uv, ivec2(x, y)).rgb
+vec3 karis(vec3 c) { return c / (1.0 + dot(c, vec3(0.2126, 0.7152, 0.0722)) / 4.0); }
+void main() {
+    vec3 a = TAP(-2, 2), b = TAP(0, 2), c = TAP(2, 2);
+    vec3 d = TAP(-2, 0), e = TAP(0, 0), f = TAP(2, 0);
+    vec3 g = TAP(-2, -2), h = TAP(0, -2), i = TAP(2, -2);
+    vec3 j = TAP(-1, 1), k = TAP(1, 1), l = TAP(-1, -1), m = TAP(1, -1);
+"
+
+/// The first pass weighs each group of samples by brightness, so single bright pixels do not flicker.
+const DOWN_FIRST: str = r"
+    vec3 s = karis((a + b + d + e) * 0.03125) + karis((b + c + e + f) * 0.03125);
+    s += karis((d + e + g + h) * 0.03125) + karis((e + f + h + i) * 0.03125);
+    s += karis((j + k + l + m) * 0.125);
+    o_color = vec4(clamp(s, vec3(0.0001), vec3(60000.0)), 1.0);
+}
+"
+
+const DOWN: str = r"
+    vec3 s = (a + c + g + i) * 0.03125 + (b + d + f + h) * 0.0625 + (e + j + k + l + m) * 0.125;
+    o_color = vec4(s, 1.0);
+}
+"
+
+const UP: str = r"
+in vec2 v_uv;
+uniform sampler2D u_tex0;
+out vec4 o_color;
+#define TAP(x, y) textureOffset(u_tex0, v_uv, ivec2(x, y)).rgb
+void main() {
+    vec3 s = TAP(0, 0) * 0.25 + (TAP(0, 1) + TAP(-1, 0) + TAP(1, 0) + TAP(0, -1)) * 0.125;
+    s += (TAP(-1, 1) + TAP(1, 1) + TAP(-1, -1) + TAP(1, -1)) * 0.0625;
+    o_color = vec4(s, 1.0);
+}
+"
+
+/// Looks the colour up in the TonyMcMapface table, then adds a little noise to hide banding.
+const TONEMAP: str = r"
+in vec2 v_uv;
+uniform sampler2D u_tex0;
+uniform sampler3D u_tex1;
+out vec4 o_color;
+void main() {
+    vec3 c = max(texture(u_tex0, v_uv).rgb, 0.0);
+    // The table keeps every node up to 8, every second one up to 20, then every third.
+    vec3 n = c / (c + 1.0) * 47.0;
+    n = min(n, 8.0) + (clamp(n, 8.0, 20.0) - 8.0) / 2.0 + (max(n, 20.0) - 20.0) / 3.0;
+    c = texture(u_tex1, (n + 0.5) / 24.0).rgb;
+    vec3 noise = fract(vec3(dot(vec2(171.0, 231.0), gl_FragCoord.xy)) / vec3(103.0, 71.0, 97.0));
+    c = pow(c, vec3(1.0 / 2.2)) + (noise - 0.5) / 255.0;
+    o_color = vec4(pow(max(c, 0.0), vec3(2.2)), 1.0);
+}
+"
+
+/// The last pass: from linear light to what the window expects.
+const ENCODE: str = r"
+in vec2 v_uv;
+uniform sampler2D u_tex0;
+out vec4 o_color;
+void main() {
+    vec3 c = clamp(texture(u_tex0, v_uv).rgb, 0.0, 1.0);
+    vec3 s = mix(c * 12.92, 1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+    o_color = vec4(s, 1.0);
+}
+"
+
+// --- Bloom settings ----------------------------------------------------------------------------
+
+const BLOOM_INTENSITY: f32 = 0.22
+/// Height of the largest blurred copy; each one after it is half the size of the last.
+const BLOOM_HEIGHT: u32 = 512
+/// Widest a blurred copy gets, however long and thin the window: every card can do this.
+const BLOOM_MAX_WIDTH: u32 = 2048
+const BLOOM_LEVELS: u64 = 8
+const LOW_FREQUENCY_BOOST: f32 = 0.7
+const BOOST_CURVE: f32 = 0.95
+
+/// How strongly the blurred copy at `level` is mixed over the one above it. Wider blurs count more.
+pub fn bloom_weight(level: u64) -> f32 {
+    let far = level.to_f32() / (BLOOM_LEVELS - 1).to_f32()
+    let boost = (1.0 - std.f32.pow(1.0 - far, 1.0 / (1.0 - BOOST_CURVE))) * LOW_FREQUENCY_BOOST
+    BLOOM_INTENSITY + boost * (1.0 - BLOOM_INTENSITY)
+}
+
+@derive(Copy)
+priv struct Programs {
+    scene: u32
+    down_first: u32
+    down: u32
+    up: u32
+    tonemap: u32
+    encode: u32
+    /// Not a program: the tonemapping table and the glyph atlas.
+    tony: u32
+    atlas: u32
+}
+
+@derive(Copy)
+priv struct Level {
+    target: u32
+    w: u32
+    h: u32
+}
+
+pub struct Renderer {
+    priv programs: Option<Programs> = .None
+    priv width: u32 = 0
+    priv height: u32 = 0
+    priv lite: bool = false
+    /// The scene, and the picture the HUD goes on (the same one in lite mode).
+    priv scene: u32 = 0
+    priv flat: u32 = 0
+    priv bloom: Vec<Level> = []
+}
+
+/// The table as linear RGBA, ready for the GPU.
+pub fn tony_texels() -> Vec<f32> {
+    let packed = std.enc.base64_decode_vec(TONY_DATA, .Standard) catch { std.Malformed { .. } => [] }
+    let out = Vec.with_capacity<f32>(packed.len() / 3 * 4)
+    for i in 0..packed.len() {
+        let root = packed[i].to_f32() / 255.0
+        out.push(root * root)
+        if i % 3 == 2 { out.push(1.0) }
+    }
+    out
+}
+
+priv fn load_programs() -> Programs needs { Gpu } {
+    Programs {
+        scene: Gpu.program(SCENE_VERTEX, SCENE_FRAGMENT)
+        down_first: Gpu.program(FILL_VERTEX, "$TAPS$DOWN_FIRST")
+        down: Gpu.program(FILL_VERTEX, "$TAPS$DOWN")
+        up: Gpu.program(FILL_VERTEX, UP)
+        tonemap: Gpu.program(FILL_VERTEX, TONEMAP)
+        encode: Gpu.program(FILL_VERTEX, ENCODE)
+        tony: Gpu.table(24, tony_texels())
+        atlas: Gpu.atlas(ATLAS_SIZE)
+    }
+}
+
+/// Forgets everything made so far, for when the graphics card has lost it.
+pub fn Renderer.lost(mut r: Renderer) { r = Renderer {} }
+
+/// Makes the pictures again when the window or the graphics mode changes.
+priv fn Renderer.resize(mut r: Renderer, width: u32, height: u32, lite: bool) needs { Gpu } {
+    if r.width == width && r.height == height && r.lite == lite { return }
+    if r.scene != 0 { Gpu.drop_target(r.scene) }
+    if r.flat != 0 && r.flat != r.scene { Gpu.drop_target(r.flat) }
+    for l in r.bloom { Gpu.drop_target(l.target) }
+    r.bloom.clear()
+    r.width = width
+    r.height = height
+    r.lite = lite
+    if lite {
+        r.scene = Gpu.target(width, height, FORMAT_SRGB, true)
+        r.flat = r.scene
+        return
+    }
+    r.scene = Gpu.target(width, height, FORMAT_HDR, true)
+    r.flat = Gpu.target(width, height, FORMAT_HDR, false)
+    let w = std.num.min(std.f32.round(width.to_f32() * BLOOM_HEIGHT.to_f32() / height.to_f32()).to_u32(), BLOOM_MAX_WIDTH)
+    let h = BLOOM_HEIGHT
+    for _i in 0..BLOOM_LEVELS {
+        w = std.num.max(w, 1)
+        r.bloom.push(Level { target: Gpu.target(w, h, FORMAT_BLOOM, false), w, h })
+        w /= 2
+        h /= 2
+    }
+}
+
+/// Draws one frame to the window. `lite` leaves out the glow, for devices that cannot afford it.
+pub fn Renderer.render(mut r: Renderer, w: World, mut f: Font, scene: DrawList, hud: DrawList, width: u32, height: u32, lite: bool) needs { Gpu } {
+    if width == 0 || height == 0 { return }
+    if r.programs.is_none() { r.programs = .Some(load_programs()) }
+    let .Some(ready) = r.programs else { return }
+    let p = ready
+    r.resize(width, height, lite)
+    for g in f.patches { Gpu.patch(p.atlas, g.x, g.y, g.w, g.h, g.pixels) }
+    f.patches.clear()
+
+    Gpu.begin_smooth(r.scene, width, height)
+    Gpu.use_program(p.scene)
+    Gpu.bind(0, p.atlas)
+    Gpu.blend(BLEND_ALPHA, 0.0)
+    let sx = 2.0 / w.view.w
+    let sy = 2.0 / w.view.h
+    // The world, with the screen shake, centred on the screen.
+    Gpu.place(sx, sy, -w.cam.offset.x * sx, -w.cam.offset.y * sy)
+    Gpu.draw(scene.verts)
+    if !lite {
+        Gpu.resolve(r.scene)
+        r.add_bloom(p)
+        Gpu.begin(r.flat, width, height)
+        Gpu.blend(BLEND_OFF, 0.0)
+        Gpu.use_program(p.tonemap)
+        Gpu.bind(0, r.scene)
+        Gpu.bind(1, p.tony)
+        Gpu.fill()
+        Gpu.use_program(p.scene)
+        Gpu.bind(0, p.atlas)
+        Gpu.blend(BLEND_ALPHA, 0.0)
+    }
+    // The HUD, from the top left corner down.
+    Gpu.place(sx, -sy, -1.0, 1.0)
+    Gpu.draw(hud.verts)
+    if lite { Gpu.resolve(r.flat) }
+
+    Gpu.begin(0, width, height)
+    Gpu.blend(BLEND_OFF, 0.0)
+    Gpu.use_program(p.encode)
+    Gpu.bind(0, r.flat)
+    Gpu.fill()
+}
+
+/// Blurs the scene into smaller and smaller copies, then mixes them back up into it.
+priv fn Renderer.add_bloom(r: Renderer, p: Programs) needs { Gpu } {
+    Gpu.blend(BLEND_OFF, 0.0)
+    let source = r.scene
+    for i in 0..r.bloom.len() {
+        let l = r.bloom[i]
+        Gpu.begin(l.target, l.w, l.h)
+        Gpu.use_program(if i == 0 { p.down_first } else { p.down })
+        Gpu.bind(0, source)
+        Gpu.fill()
+        source = l.target
+    }
+    Gpu.use_program(p.up)
+    for back in 0..r.bloom.len() {
+        let i = r.bloom.len() - 1 - back
+        if i > 0 {
+            Gpu.begin(r.bloom[i - 1].target, r.bloom[i - 1].w, r.bloom[i - 1].h)
+        } else {
+            Gpu.begin(r.scene, r.width, r.height)
+        }
+        Gpu.blend(BLEND_MIX, bloom_weight(i))
+        Gpu.bind(0, r.bloom[i].target)
+        Gpu.fill()
+    }
+}

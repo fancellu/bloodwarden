@@ -1,0 +1,510 @@
+//! Enemy types, their behaviour, their shots and what happens when they die.
+namespace bloodwarden
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// Descends, grabs a colonist and carries them off.
+    Harvester
+    /// What a Harvester becomes when it escapes with a colonist: fast and erratic.
+    Wraith
+    /// Slow pod that bursts into Stingers.
+    Hive
+    /// Small, fast swarm unit.
+    Stinger
+    /// Hunter that arrives when a wave drags on.
+    Stalker
+    /// Armoured minelayer that leaves drifting mines along its path.
+    Miner
+}
+
+pub fn Kind.radius(k: Kind) -> f32 {
+    match k {
+        .Harvester => 15.0
+        .Wraith => 14.0
+        .Hive => 19.0
+        .Stinger => 8.0
+        .Stalker => 13.0
+        .Miner => 32.0
+    }
+}
+
+pub fn Kind.score(k: Kind) -> u32 {
+    match k {
+        .Harvester => 150
+        .Wraith => 200
+        .Hive => 500
+        .Stinger => 100
+        .Stalker => 300
+        .Miner => 250
+    }
+}
+
+pub fn Kind.hp(k: Kind) -> i32 {
+    match k {
+        .Hive => 3
+        .Stalker | .Miner => 2
+        .Harvester | .Wraith | .Stinger => 1
+    }
+}
+
+pub fn Kind.color(k: Kind, elite: bool) -> Color {
+    if elite { return C_RED }
+    match k {
+        .Harvester => C_GREEN
+        .Wraith => C_MAGENTA
+        .Hive | .Stinger => C_AMBER
+        .Stalker => C_BLUE
+        .Miner => C_VIOLET
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Ai { Roam, Descend, Rise }
+
+@derive(Copy)
+pub struct Enemy {
+    pub id: u64
+    pub kind: Kind
+    pub pos: Vec2
+    pub vel: Vec2 = Vec2 {}
+    pub elite: bool = false
+    pub hp: i32 = 1
+    pub radius: f32
+    /// Remaining warp-in time; the enemy is harmless and invulnerable while it is positive.
+    pub warp: f32 = 0.0
+    /// Age in seconds (offset randomly so groups do not move in lockstep).
+    pub t: f32 = 0.0
+    pub fire_cd: f32 = 9.0
+    pub ai: Ai = .Roam
+    /// Colonist a Harvester is after or carrying.
+    pub target: Option<u64> = .None
+    /// Kind-specific vector: drift direction, cruise altitude or pursuit offset.
+    pub aim: Vec2 = Vec2 {}
+    pub timer: f32 = 0.0
+    /// Brief scale bump when hit but not destroyed.
+    pub hit: f32 = 0.0
+    pub angle: f32 = 0.0
+    pub size: f32 = 1.0
+    pub dead: bool = false
+}
+
+@derive(Copy)
+pub struct EShot {
+    pub pos: Vec2
+    pub vel: Vec2
+    pub color: Color = C_RED
+    pub life: f32 = 3.2
+    pub dead: bool = false
+}
+
+/// Drifting mine laid by a Miner; hurts the ship and can be shot for points or lured into
+/// other enemies.
+@derive(Copy)
+pub struct Mine {
+    pub id: u64
+    pub pos: Vec2
+    pub vel: Vec2
+    pub life: f32 = MINE_LIFE
+    /// Brief arming delay so the Miner that laid it can fly clear without tripping it.
+    pub arm: f32 = MINE_ARM_TIME
+    pub t: f32 = 0.0
+    pub angle: f32 = 0.0
+    pub size: f32 = 1.0
+    pub dead: bool = false
+}
+
+pub fn spawn_mine(mut w: World, pos: Vec2, vel: Vec2) -> u64 {
+    let id = w.new_id()
+    w.mines.push(Mine { id, pos: vec2(wrap(pos.x), pos.y), vel })
+    id
+}
+
+pub const WARP_TIME: f32 = 0.7
+
+/// Adds an enemy and returns its id. With `warp` it fades in, harmless, over `WARP_TIME`.
+pub fn spawn_enemy(mut w: World, kind: Kind, elite: bool, pos: Vec2, warp: bool) -> u64 {
+    let aim = match kind {
+        .Harvester => {
+            let side = w.rng.sign()
+            vec2(side, w.rng.range(-40.0, 150.0))
+        }
+        .Hive => {
+            let drift = w.rng.sign() * w.rng.range(30.0, 60.0)
+            vec2(drift, w.rng.range(-60.0, 160.0))
+        }
+        .Miner => {
+            let drift = w.rng.sign() * w.rng.range(75.0, 115.0)
+            vec2(drift, w.rng.range(-50.0, 160.0))
+        }
+        .Wraith | .Stinger | .Stalker => Vec2 {}
+    }
+    let t = w.rng.range(0.0, 10.0)
+    let fire_cd = w.rng.range(1.5, 4.0)
+    let timer = w.rng.range(1.0, 3.0)
+    let id = w.new_id()
+    w.enemies.push(Enemy {
+        id
+        kind
+        elite
+        pos: vec2(wrap(pos.x), pos.y)
+        hp: kind.hp() + if elite { 1 } else { 0 }
+        radius: kind.radius()
+        warp: if warp { WARP_TIME } else { 0.0 }
+        size: if warp { 0.0 } else { 1.0 }
+        t
+        fire_cd
+        timer
+        aim
+    })
+    id
+}
+
+/// Enemies get faster as the waves go on; elites are faster still.
+pub fn speed_mul(wave: u32, elite: bool) -> f32 {
+    let later = std.num.max(wave, 1) - 1
+    std.f32.min(1.0 + 0.05 * later.to_f32(), 1.7) * if elite { 1.3 } else { 1.0 }
+}
+
+priv fn clamp_to(v: f32, limit: f32) -> f32 { std.f32.clamp(v, -limit, limit) }
+
+pub fn enemy_ai(mut w: World) {
+    let dt = w.dt * w.game.enemy_time_scale()
+    let planet = w.game.phase is .Planet
+    // Enemies added below (a new Wraith) start acting next frame.
+    let count = w.enemies.len()
+    for i in 0..count {
+        let en = w.enemies[i]
+        en.t += dt
+        en.hit = std.f32.max(en.hit - dt * 6.0, 0.0)
+
+        // Warping in: grow from nothing, do nothing else.
+        if en.warp > 0.0 {
+            en.warp -= dt
+            let k = 1.0 - std.f32.clamp(en.warp / WARP_TIME, 0.0, 1.0)
+            en.size = k * k * (3.0 - 2.0 * k)
+            en.angle = (1.0 - k) * 6.0
+            en.vel = Vec2 {}
+            w.enemies[i] = en
+            continue
+        }
+
+        let sm = speed_mul(w.game.wave, en.elite)
+        let to_player = delta(en.pos, w.ps.pos)
+        // A Harvester on its way up with a colonist may leave through the top.
+        let rising = en.kind is .Harvester && en.ai is .Rise
+        match en.kind {
+            .Harvester => harvester_ai(mut w, mut en, sm, dt)
+            .Wraith => {
+                let jitter = vec2(std.f32.sin(en.t * 3.7) * 90.0, std.f32.sin(en.t * 6.1) * 170.0)
+                let want = to_player.unit_or_zero().scale(250.0 * sm).add(jitter)
+                en.vel = en.vel.lerp(want, smooth(3.0, dt))
+                en.angle = en.t * 2.4
+            }
+            .Hive => {
+                en.vel.x = en.aim.x * sm
+                en.vel.y = clamp_to(en.aim.y - en.pos.y, 40.0) + std.f32.sin(en.t * 0.9) * 30.0
+                en.angle = en.t * 0.7
+            }
+            .Stinger => {
+                en.vel.x = clamp_to(en.vel.x + sign_of(to_player.x) * 950.0 * sm * dt, 470.0 * sm)
+                let vy = clamp_to(to_player.y * 2.2, 230.0) + std.f32.sin(en.t * 9.0) * 130.0
+                en.vel.y += (vy - en.vel.y) * smooth(6.0, dt)
+                en.angle = en.vel.angle()
+            }
+            .Stalker => {
+                en.timer -= dt
+                if en.timer <= 0.0 {
+                    en.timer = w.rng.range(0.8, 1.6)
+                    let off = w.rng.sign() * w.rng.range(160.0, 360.0)
+                    en.aim = vec2(off, w.rng.range(-130.0, 130.0))
+                }
+                let want = to_player.add(en.aim).scale(2.6).clamp_len(760.0 * sm)
+                en.vel = en.vel.lerp(want, smooth(4.0, dt))
+                en.angle = clamp_to(en.vel.x * 0.0004, 0.4)
+            }
+            .Miner => miner_ai(mut w, mut en, sm, dt)
+        }
+        if en.dead {
+            w.enemies[i] = en
+            continue
+        }
+
+        // Keep inside the play area.
+        let floor = if planet { height(en.pos.x) + en.radius + 6.0 } else { VOID_FLOOR }
+        if en.pos.y < floor {
+            en.pos.y = floor
+            en.vel.y = std.f32.max(en.vel.y, 0.0)
+        }
+        if en.pos.y > TOP_Y && !rising {
+            en.pos.y = TOP_Y
+            en.vel.y = std.f32.min(en.vel.y, 0.0)
+        }
+
+        enemy_fire(mut w, mut en, to_player, sm, dt)
+
+        // Idle animation: a gentle pulse, plus a bump when hit.
+        let pulse: f32 = match en.kind {
+            .Wraith => 1.0 + 0.14 * std.f32.sin(en.t * 9.0)
+            .Hive => 1.0 + 0.05 * std.f32.sin(en.t * 3.0)
+            _ => 1.0
+        }
+        en.size = pulse + en.hit * 0.35
+        w.enemies[i] = en
+    }
+    w.enemies.retain { e => !e.dead }
+    w.colonists.retain { c => !c.dead }
+}
+
+/// The colonist a Harvester has claimed, while they are still walking free.
+priv fn claimed_walker(w: World, en: Enemy) -> Option<u64> {
+    let .Some(id) = en.target else { return .None }
+    let .Some(i) = w.colonist_index(id) else { return .None }
+    let c = w.colonists[i]
+    if c.state is .Walking && c.claimed_by == .Some(en.id) { .Some(i) } else { .None }
+}
+
+priv fn harvester_ai(mut w: World, mut en: Enemy, sm: f32, dt: f32) {
+    match en.ai {
+        .Roam => {
+            // Look for an unclaimed colonist once settled in.
+            if w.game.phase is .Planet && en.target.is_none() && en.t > 1.5 {
+                en.timer -= dt
+                if en.timer <= 0.0 {
+                    en.timer = w.rng.range(0.6, 1.6)
+                    claim_colonist(mut w, mut en)
+                }
+            }
+            let level = clamp_to(en.aim.y - en.pos.y, 80.0)
+            if claimed_walker(w, en) is .Some(c) {
+                let dx = wrap_delta(w.colonists[c].pos.x - en.pos.x)
+                en.vel = vec2(clamp_to(dx * 1.6, 125.0 * sm), level)
+                if dx.abs() < 14.0 { en.ai = .Descend }
+            } else {
+                en.target = .None
+                en.vel = vec2(en.aim.x * 75.0 * sm, level + std.f32.sin(en.t * 1.3) * 45.0)
+            }
+        }
+        .Descend => {
+            if claimed_walker(w, en) is .Some(c) {
+                let at = w.colonists[c].pos
+                en.vel = vec2(clamp_to(wrap_delta(at.x - en.pos.x) * 4.0, 90.0), -95.0 * sm)
+                if en.pos.y <= at.y + 26.0 {
+                    w.colonists[c].state = .Abducted(en.id)
+                    en.ai = .Rise
+                    spawn_flare(mut w, at)
+                    w.effect(at, C_FLAME, .Spark)
+                    w.play(.Alarm)
+                }
+            } else {
+                en.target = .None
+                en.ai = .Roam
+            }
+        }
+        .Rise => harvester_rise(mut w, mut en, sm)
+    }
+    en.angle = std.f32.sin(en.t * 2.0) * 0.08
+}
+
+priv fn claim_colonist(mut w: World, mut en: Enemy) {
+    let free: Vec<u64> = []
+    for i in 0..w.colonists.len() {
+        let c = w.colonists[i]
+        if c.state is .Walking && c.claimed_by.is_none() { free.push(i) }
+    }
+    if free.is_empty() { return }
+    let pick = free[w.rng.index(free.len())]
+    w.colonists[pick].claimed_by = .Some(en.id)
+    en.target = .Some(w.colonists[pick].id)
+}
+
+priv fn harvester_rise(mut w: World, mut en: Enemy, sm: f32) {
+    let held: Option<u64> = .None
+    if en.target is .Some(id) { held = w.colonist_index(id) }
+    let mine = if held is .Some(c) { w.colonists[c].state == .Abducted(en.id) } else { false }
+    if !mine {
+        en.target = .None
+        en.ai = .Roam
+        return
+    }
+    en.vel = vec2(std.f32.sin(en.t * 3.0) * 14.0, 62.0 * sm)
+    if en.pos.y < TOP_Y - 6.0 { return }
+    // Escaped: the colonist is lost and the Harvester transforms.
+    if held is .Some(c) { w.colonists[c].dead = true }
+    en.dead = true
+    en.hp = 0
+    let _ = spawn_enemy(mut w, .Wraith, en.elite, en.pos, false)
+    w.effect(en.pos, C_MAGENTA, .Explosion)
+    w.effect(en.pos, C_MAGENTA, .Rescue)
+    w.play(.Mutate)
+}
+
+priv fn miner_ai(mut w: World, mut en: Enemy, sm: f32, dt: f32) {
+    en.vel.x = en.aim.x * sm
+    en.vel.y = clamp_to(en.aim.y - en.pos.y, 55.0) + std.f32.sin(en.t * 1.4) * 42.0
+    en.angle = std.f32.sin(en.t * 1.2) * 0.12
+    en.timer -= dt * if en.elite { 1.4 } else { 1.0 }
+    if en.timer > 0.0 { return }
+    en.timer = MINER_LAY_EVERY * w.rng.range(0.8, 1.2)
+    if w.mines.len() >= MAX_MINES { return }
+    let drift = w.rng.dir().scale(w.rng.range(12.0, 32.0))
+    let _ = spawn_mine(mut w, en.pos, drift)
+    w.effect(en.pos, C_AMBER, .Spark)
+}
+
+@derive(Copy)
+priv struct Gun {
+    lo: f32
+    hi: f32
+    speed: f32
+    spread: f32
+}
+
+priv fn gun(k: Kind) -> Option<Gun> {
+    match k {
+        .Stalker => .Some(Gun { lo: 0.7, hi: 1.3, speed: 420.0, spread: 0.08 })
+        .Wraith => .Some(Gun { lo: 1.4, hi: 2.6, speed: 340.0, spread: 0.08 })
+        // Harvesters are sloppier shots.
+        .Harvester => .Some(Gun { lo: 2.4, hi: 4.6, speed: 290.0, spread: 0.22 })
+        .Hive | .Stinger | .Miner => .None
+    }
+}
+
+priv fn enemy_fire(mut w: World, mut en: Enemy, to_player: Vec2, sm: f32, dt: f32) {
+    let .Some(g) = gun(en.kind) else { return }
+    if en.ai is .Descend || !w.ps.alive { return }
+    en.fire_cd -= dt * if en.elite { 1.6 } else { 1.0 }
+    if en.fire_cd > 0.0 { return }
+    en.fire_cd = w.rng.range(g.lo, g.hi)
+    let far = to_player.len()
+    if far >= 760.0 { return }
+    let speed = g.speed * std.f32.min(sm, 1.4)
+    // Lead the target a little.
+    let lead = to_player.add(w.ps.vel.scale(far / speed * 0.6))
+    let dir = lead.unit_or(vec2(1.0, 0.0)).rotate(w.rng.range(-g.spread, g.spread))
+    w.shots.push(EShot { pos: en.pos, vel: dir.scale(speed), color: if en.elite { C_AMBER } else { C_RED } })
+    w.play(.EnemyShot)
+}
+
+pub fn update_shots(mut w: World) {
+    let dt = w.dt * w.game.enemy_time_scale()
+    let planet = w.game.phase is .Planet
+    for s in mut w.shots {
+        s.life -= dt
+        let grounded = planet && s.pos.y < height(s.pos.x)
+        s.dead = s.life <= 0.0 || grounded || s.pos.y > TOP_Y + 60.0 || s.pos.y < VOID_FLOOR - 40.0
+    }
+    w.shots.retain { s => !s.dead }
+}
+
+/// Updates drifting mines and detonates any armed mine that an enemy flies into.
+pub fn update_mines(mut w: World) {
+    let dt = w.dt * w.game.enemy_time_scale()
+    let planet = w.game.phase is .Planet
+    for i in 0..w.mines.len() {
+        let m = w.mines[i]
+        m.life -= dt
+        m.arm = std.f32.max(m.arm - dt, 0.0)
+        m.t += dt
+        if m.life <= 0.0 {
+            w.effect(m.pos, C_VIOLET, .Spark)
+            w.mines[i].dead = true
+            continue
+        }
+        // Keep drifting mines inside the play area.
+        let floor = if planet { height(m.pos.x) + MINE_RADIUS + 10.0 } else { VOID_FLOOR + MINE_RADIUS }
+        if m.pos.y < floor {
+            m.pos.y = floor
+            m.vel.y = m.vel.y.abs()
+        } else if m.pos.y > TOP_Y - 12.0 {
+            m.pos.y = TOP_Y - 12.0
+            m.vel.y = -m.vel.y.abs()
+        }
+        m.angle = m.t * 0.9
+        m.size = if m.arm > 0.0 { 0.75 + 0.25 * std.f32.sin(m.t * 14.0) } else { 1.0 + 0.1 * std.f32.sin(m.t * 6.0) }
+
+        let at = m.pos
+        if m.arm <= 0.0 && w.enemies.find_index({ e => e.warp <= 0.0 && delta(at, e.pos).len() < e.radius + MINE_RADIUS + 4.0 }).is_some() {
+            blast(mut w, at, MINE_BLAST, MINE_DAMAGE)
+            w.effect(at, C_AMBER, .Explosion)
+            w.effect(at, C_FLAME, .Rescue)
+            w.play(.ExplodeSmall)
+            w.shake_to(0.28)
+            m.dead = true
+        }
+        w.mines[i] = m
+    }
+    w.mines.retain { m => !m.dead }
+}
+
+/// Ship against enemies, their shots and drifting mines.
+pub fn player_collisions(mut w: World) {
+    let .Some(ship) = w.player else { return }
+    let p = ship
+    // While invincible the ship rams enemies and shrugs off shots.
+    let invincible = w.game.power_on(.Invincible)
+    if p.invuln > 0.0 && !invincible { return }
+    let hits: u32 = 0
+    for i in 0..w.enemies.len() {
+        let e = w.enemies[i]
+        if e.warp > 0.0 || delta(p.pos, e.pos).len() >= e.radius + PLAYER_RADIUS { continue }
+        hits += 1
+        w.hurt(e.id, LETHAL)
+    }
+    for s in mut w.shots {
+        if delta(p.pos, s.pos).len() >= PLAYER_RADIUS + 3.0 { continue }
+        hits += 1
+        s.dead = true
+    }
+    for i in 0..w.mines.len() {
+        let at = w.mines[i].pos
+        if delta(p.pos, at).len() >= PLAYER_RADIUS + MINE_RADIUS { continue }
+        hits += 1
+        w.mines[i].dead = true
+        w.effect(at, C_AMBER, .Explosion)
+        w.play(.ExplodeSmall)
+    }
+    if !invincible { w.player_hits += hits }
+    w.shots.retain { s => !s.dead }
+    w.mines.retain { m => !m.dead }
+}
+
+/// Applies queued damage; destroyed enemies score, explode and (for Hives) release Stingers.
+pub fn apply_damage(mut w: World) {
+    let queue = std.mem.replace(mut w.damage, [])
+    for d in queue {
+        let .Some(i) = w.enemy_index(d.enemy) else { continue }
+        if w.enemies[i].hp <= 0 { continue }
+        w.enemies[i].hp -= d.amount
+        if w.enemies[i].hp > 0 {
+            w.enemies[i].hit = 1.0
+            w.play(.Hit)
+            continue
+        }
+        w.enemies[i].dead = true
+        destroyed(mut w, w.enemies[i])
+    }
+    w.enemies.retain { e => !e.dead }
+}
+
+priv fn destroyed(mut w: World, en: Enemy) {
+    let color = en.kind.color(en.elite)
+    w.effect(en.pos, color, .Explosion)
+    if w.game.register_kill() { w.play(.Blip) }
+    let mult = w.game.multiplier()
+    let pts = en.kind.score() * if en.elite { 2 } else { 1 } * mult
+    if pts >= 300 || mult > 1 { w.effect(en.pos, color, .Score(pts)) }
+    w.score(pts)
+    drop_pickup(mut w, en)
+    w.shake_to(0.22)
+    if !(en.kind is .Hive) {
+        w.play(.ExplodeSmall)
+        return
+    }
+    w.play(.ExplodeBig)
+    for _n in 0..if en.elite { 7u64 } else { 5u64 } {
+        let off = w.rng.dir().scale(w.rng.range(6.0, 22.0))
+        let _ = spawn_enemy(mut w, .Stinger, en.elite, en.pos.add(off), false)
+        let last = w.enemies.len() - 1
+        w.enemies[last].vel = off.unit_or(vec2(1.0, 0.0)).scale(260.0)
+    }
+}

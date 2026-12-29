@@ -1,0 +1,250 @@
+//! The colonists the player is protecting: walking, being abducted, falling and being rescued.
+namespace bloodwarden
+
+@derive(Copy, Eq, Show)
+pub enum CState {
+    Walking
+    /// Held by this Harvester.
+    Abducted(u64)
+    Falling
+    /// Caught by the player and waiting to be set down.
+    Carried
+    /// Inside this dome, out of the Harvesters' reach, until the next wave.
+    Sheltered(u64)
+}
+
+@derive(Copy)
+pub struct Colonist {
+    pub id: u64
+    pub pos: Vec2
+    pub state: CState = .Walking
+    /// Harvester that has picked this colonist as its target.
+    pub claimed_by: Option<u64> = .None
+    pub dir: f32 = 1.0
+    pub t: f32 = 0.0
+    /// Altitude the current fall started from.
+    pub fall_from: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub tilt: f32 = 0.0
+    pub dead: bool = false
+}
+
+/// Distress flare sent up by a colonist when a Harvester grabs them.
+@derive(Copy)
+pub struct Flare {
+    pub pos: Vec2
+    pub vel: Vec2 = Vec2 { x: 0.0, y: FLARE_SPEED }
+    pub life: f32 = FLARE_LIFE
+    /// Altitude where the flare was launched (used to draw its rising streak on the scanner).
+    pub origin_y: f32
+    /// Seconds until the next spark trail particle.
+    pub trail: f32 = 0.0
+    pub color: Color = C_FLAME
+    pub size: f32 = 30.0
+    pub dead: bool = false
+}
+
+pub fn spawn_flare(mut w: World, pos: Vec2) { w.flares.push(Flare { pos, origin_y: pos.y }) }
+
+pub fn update_flares(mut w: World) {
+    let dt = w.dt
+    for i in 0..w.flares.len() {
+        let f = w.flares[i]
+        f.life -= dt
+        if f.life <= 0.0 {
+            w.flares[i].dead = true
+            continue
+        }
+        f.vel.y *= std.f32.exp(-FLARE_DRAG * dt)
+        if f.pos.y > TOP_Y - 10.0 {
+            f.pos.y = TOP_Y - 10.0
+            f.vel.y = 0.0
+        }
+        let fade = std.f32.clamp(f.life / 0.8, 0.0, 1.0)
+        let flicker = 0.88 + 0.12 * std.f32.sin(f.life * 28.0)
+        f.color = C_FLAME.mix(C_WHITE, 0.25 * flicker).with_alpha(fade)
+        f.size = (28.0 + 8.0 * flicker) * (0.4 + 0.6 * fade)
+        f.trail -= dt
+        if f.trail <= 0.0 {
+            f.trail = 0.05
+            w.effect(f.pos, C_FLAME, .Trail(vec2(0.0, -30.0)))
+        }
+        w.flares[i] = f
+    }
+    w.flares.retain { f => !f.dead }
+}
+
+pub fn spawn_colonist(mut w: World, x: f32) -> u64 {
+    let id = w.new_id()
+    w.colonists.push(Colonist { id, pos: vec2(x, standing(x)) })
+    id
+}
+
+pub fn spawn_colonists(mut w: World) {
+    for i in 0..COLONISTS {
+        let x = (i.to_f32() + w.rng.range(0.2, 0.8)) / COLONISTS.to_f32() * WORLD_W
+        let dir = w.rng.sign()
+        let t = w.rng.range(0.0, 10.0)
+        let _ = spawn_colonist(mut w, x)
+        let last = w.colonists.len() - 1
+        w.colonists[last].dir = dir
+        w.colonists[last].t = t
+    }
+}
+
+/// What happened to the colonists this frame, for the scoring at the end of it.
+@derive(Copy)
+priv struct Tally {
+    /// Everyone carried is set down together this frame.
+    set_down: bool
+    landed: u32 = 0
+    sheltered: u32 = 0
+    carried: u32 = 0
+}
+
+pub fn update_colonists(mut w: World) {
+    // Everyone carried is set down together when the ship flies low, and each is worth more
+    // the more are set down at once.
+    let aboard: u32 = 0
+    for c in w.colonists { if c.state is .Carried { aboard += 1 } }
+    let ground = standing(w.ps.pos.x)
+    let tally = Tally { set_down: w.ps.alive && aboard > 0 && w.ps.pos.y - 19.0 <= ground + 14.0 }
+    // A dome beside the ship with room takes those set down first.
+    let shelter = open_dome(w)
+
+    for i in 0..w.colonists.len() {
+        let c = w.colonists[i]
+        c.t += w.dt
+        if c.claimed_by is .Some(h) && w.enemy_index(h).is_none() { c.claimed_by = .None }
+        c.tilt = 0.0
+        match c.state {
+            .Walking => {
+                if w.rng.unit() < w.dt * 0.25 { c.dir = -c.dir }
+                c.pos.x = wrap(c.pos.x + c.dir * 11.0 * w.dt)
+                c.pos.y = standing(c.pos.x) + std.f32.sin(c.t * 9.0).abs() * 1.5
+            }
+            .Abducted(h) => held_by_harvester(mut w, mut c, h)
+            .Falling => falling(mut w, mut c)
+            .Carried => carried(mut w, mut c, mut tally, shelter)
+            .Sheltered(home) => {
+                // Should the dome ever be gone, they are back outside.
+                if w.domes.find_index({ d => d.id == home }).is_none() { c.state = .Walking }
+            }
+        }
+        w.colonists[i] = c
+    }
+    w.colonists.retain { c => !c.dead }
+
+    if tally.sheltered > 0 && shelter is .Some(n) { announce_shelter(mut w, n) }
+    if tally.landed + tally.sheltered > 0 {
+        let each = SET_DOWN_POINTS * std.num.min(aboard, CARRY_BONUS_MAX)
+        let pts = each * (tally.landed + tally.sheltered * DOME_BONUS)
+        w.score(pts)
+        w.effect(vec2(w.ps.pos.x, ground), C_GREEN, .Score(pts))
+        w.play(.Landed)
+    }
+    w.ps.carried = tally.carried
+}
+
+priv fn announce_shelter(mut w: World, n: u64) {
+    let d = w.domes[n]
+    let color = if d.full() { C_AMBER } else { C_CYAN }
+    w.effect(d.pos.add(vec2(0.0, 75.0)), color, .Label(if d.full() { .TurretOnline } else { .Sheltered }))
+    w.effect(d.pos.add(vec2(0.0, 15.0)), color, .Rescue)
+    w.play(.ShieldUp)
+}
+
+/// True when the magnet is on and `p` is within its reach.
+priv fn in_magnet_reach(w: World, p: Vec2) -> bool {
+    w.ps.alive && w.game.power_on(.Magnet) && delta(p, w.ps.pos).len() < MAGNET_REACH
+}
+
+priv fn start_fall(mut c: Colonist) {
+    c.state = .Falling
+    c.claimed_by = .None
+    c.fall_from = c.pos.y
+    c.vy = 0.0
+}
+
+priv fn held_by_harvester(mut w: World, mut c: Colonist, h: u64) {
+    if w.enemy_index(h) is .Some(n) {
+        if in_magnet_reach(w, c.pos) {
+            // Snatched from the Harvester by the magnet, which then pulls them in.
+            start_fall(mut c)
+            w.effect(c.pos, C_RED, .Rescue)
+            w.play(.Rescue)
+        } else {
+            c.pos = w.enemies[n].pos.add(vec2(0.0, -24.0))
+            c.tilt = std.f32.sin(c.t * 14.0) * 0.25
+        }
+    } else {
+        // The captor was destroyed.
+        start_fall(mut c)
+    }
+}
+
+priv fn falling(mut w: World, mut c: Colonist) {
+    let ground = standing(c.pos.x)
+    if in_magnet_reach(w, c.pos) {
+        // Pulled straight at the ship; if the magnet runs out, the fall starts again from here.
+        let to_ship = delta(c.pos, w.ps.pos)
+        let step = to_ship.unit_or_zero().scale(std.f32.min(MAGNET_PULL * w.dt, to_ship.len()))
+        c.pos = vec2(wrap(c.pos.x + step.x), c.pos.y + step.y)
+        c.vy = 0.0
+        c.fall_from = c.pos.y
+    } else {
+        c.vy = std.f32.max(c.vy - 420.0 * w.dt, -FALL_SPEED)
+        c.pos.y += c.vy * w.dt
+    }
+    c.tilt = c.t * 5.0
+    if w.ps.alive && delta(c.pos, w.ps.pos).len() < 30.0 {
+        c.state = .Carried
+        w.score(CATCH_POINTS)
+        w.effect(c.pos, C_GREEN, .Rescue)
+        w.effect(c.pos, C_GREEN, .Score(CATCH_POINTS))
+        w.play(.Rescue)
+    } else if c.pos.y <= ground {
+        c.pos.y = ground
+        if c.fall_from - ground <= SAFE_FALL {
+            c.state = .Walking
+            w.score(SAFE_LANDING_POINTS)
+            w.effect(c.pos, C_GREEN, .Score(SAFE_LANDING_POINTS))
+            w.play(.Landed)
+        } else {
+            c.dead = true
+            w.effect(c.pos, C_PEACH, .Explosion)
+            w.play(.ColonistLost)
+        }
+    }
+}
+
+const CATCH_POINTS: u32 = 500
+const SAFE_LANDING_POINTS: u32 = 250
+
+priv fn carried(mut w: World, mut c: Colonist, mut tally: Tally, shelter: Option<u64>) {
+    let ship = w.ps.pos
+    if !w.ps.alive {
+        // Dropped when the ship is destroyed.
+        c.state = .Falling
+        c.fall_from = c.pos.y
+        c.vy = 0.0
+        return
+    }
+    if !tally.set_down {
+        c.pos = vec2(wrap(ship.x + tally.carried.to_f32() * 8.0), ship.y - 19.0)
+        tally.carried += 1
+        return
+    }
+    if shelter is .Some(n) && !w.domes[n].full() {
+        w.domes[n].housed += 1
+        c.state = .Sheltered(w.domes[n].id)
+        c.pos = w.domes[n].pos.add(vec2(0.0, 9.0))
+        tally.sheltered += 1
+        return
+    }
+    let x = wrap(ship.x + tally.landed.to_f32() * 8.0)
+    c.pos = vec2(x, standing(x))
+    c.state = .Walking
+    tally.landed += 1
+    w.effect(c.pos, C_GREEN, .Rescue)
+}

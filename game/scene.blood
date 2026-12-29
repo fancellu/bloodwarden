@@ -1,0 +1,232 @@
+//! The play field: everything drawn in world units, back to front, before bloom.
+namespace bloodwarden
+
+/// Things worked out once at the start and only read afterwards.
+pub struct Scenery {
+    pub art: Art
+    pub backdrop: Backdrop
+    pub terrain: TerrainMesh
+}
+
+pub fn Scenery.new(mut rng: Rng) -> Scenery {
+    Scenery { art: Art.new(), backdrop: Backdrop.new(mut rng), terrain: TerrainMesh.new() }
+}
+
+/// Where a world position is drawn. The camera never moves sideways; everything is placed relative
+/// to it, which is what makes the wrap seamless.
+pub fn World.on_screen(w: World, p: Vec2) -> Vec2 { vec2(wrap_delta(p.x - w.cam.x), p.y) }
+
+/// Fills `d` with the play field and the scanner.
+pub fn draw_scene(w: World, s: Scenery, mut f: Font, mut d: DrawList) {
+    draw_background(w, s.backdrop, mut d)
+    draw_terrain(w, s.terrain, mut d)
+    draw_magnet_ring(w, s.art, mut d)
+    draw_things(w, s.art, mut d)
+    draw_ship(w, s.art, mut d)
+    draw_glows(w, mut d)
+    draw_popups(w, mut f, mut d)
+    if w.state is .Title {
+        draw_title_glow(w, mut f, mut d)
+    } else {
+        draw_beams(w, mut d)
+        draw_scanner(w, mut d)
+    }
+}
+
+/// The magnet's reach: a slowly turning, gently pulsing dashed circle that blinks in the magnet's
+/// last seconds, like its HUD timer.
+priv fn draw_magnet_ring(w: World, a: Art, mut d: DrawList) {
+    let left = w.game.power_left(.Magnet)
+    let t = w.elapsed()
+    if !w.ps.alive || left <= 0.0 || left < POWER_WARN && std.f32.fract(t * 6.0) < 0.5 { return }
+    let k = 1.0 + 0.012 * std.f32.sin(t * 4.0)
+    d.mesh(a.magnet_ring, Place { at: w.on_screen(w.ps.pos), angle: t * 0.25, scale: vec2(k, k) })
+}
+
+priv fn draw_things(w: World, a: Art, mut d: DrawList) {
+    let edge = w.view.w * 0.5 + 60.0
+    for o in w.domes {
+        let at = w.on_screen(o.pos)
+        if at.x.abs() < edge { d.mesh(a.dome(o.housed), Place { at }) }
+    }
+    for c in w.colonists {
+        let at = w.on_screen(c.pos)
+        if at.x.abs() > edge || c.state is .Sheltered(_) { continue }
+        let facing = if c.state is .Walking { c.dir } else { 1.0 }
+        d.mesh(a.colonist, Place { at, angle: c.tilt, scale: vec2(facing, 1.0) })
+    }
+    for e in w.enemies {
+        let at = w.on_screen(e.pos)
+        if at.x.abs() < edge { d.mesh(a.enemy(e.kind, e.elite), Place { at, angle: e.angle, scale: vec2(e.size, e.size) }) }
+    }
+    for m in w.missiles { d.mesh(a.missile, Place { at: w.on_screen(m.pos), angle: m.vel.angle() }) }
+    for m in w.mines {
+        let at = w.on_screen(m.pos)
+        if at.x.abs() < edge { d.mesh(a.mine, Place { at, angle: m.angle, scale: vec2(m.size, m.size) }) }
+    }
+    for p in w.pickups {
+        let at = w.on_screen(p.pos)
+        if at.x.abs() < edge { d.mesh(a.pickup(p.kind), Place { at, angle: p.angle }) }
+    }
+}
+
+priv fn draw_ship(w: World, a: Art, mut d: DrawList) {
+    let .Some(p) = w.player else { return }
+    if p.hidden { return }
+    let at = w.on_screen(p.pos)
+    // The flame hangs off the ship's tail, so it turns and flips with it.
+    let tail = vec2(-15.0 * p.flip, 0.0).rotate(p.tilt)
+    d.mesh(a.flame, Place { at: at.add(tail), angle: p.tilt, scale: vec2(p.flame.x * p.flip, p.flame.y) })
+    d.mesh(a.ship, Place { at, angle: p.tilt, scale: vec2(p.flip, 1.0) })
+}
+
+priv fn glow_at(w: World, mut d: DrawList, p: Vec2, size: f32, c: Color) {
+    let at = w.on_screen(p)
+    if at.x.abs() < w.view.w * 0.5 + size && c.a > 0.003 { d.glow(at, vec2(size, size), c) }
+}
+
+/// Everything that is just light. These are drawn over the ship and are not hidden when it blinks.
+priv fn draw_glows(w: World, mut d: DrawList) {
+    if w.player is .Some(p) { glow_at(w, mut d, p.pos, SHIELD_HALO, p.halo) }
+    for p in w.pickups { glow_at(w, mut d, p.pos, 46.0, p.kind.color().with_alpha(0.35)) }
+    for b in w.bolts {
+        let at = w.on_screen(b.pos)
+        if at.x.abs() > w.view.w * 0.5 + LASER_HALF_LEN * 2.0 { continue }
+        let half = vec2(LASER_HALF_LEN, if b.wide { 1.3 * WIDE_BEAM } else { 1.3 })
+        d.rect(at.sub(half), at.add(half), b.color)
+    }
+    for s in w.shots { glow_at(w, mut d, s.pos, 22.0, s.color) }
+    for s in w.turret_shots { glow_at(w, mut d, s.pos, 16.0, C_AMBER) }
+    for f in w.flares { glow_at(w, mut d, f.pos, f.size, f.color) }
+    for p in w.particles {
+        let k = p.left()
+        glow_at(w, mut d, p.pos, p.size * (p.grow + (1.0 - p.grow) * k), p.color.with_alpha(p.color.a * k))
+    }
+}
+
+priv fn draw_popups(w: World, mut f: Font, mut d: DrawList) {
+    let sp = TextSpace { scale: w.view.scale, up: true }
+    for p in w.popups {
+        let at = w.on_screen(p.pos)
+        if at.x.abs() > w.view.w * 0.5 + 120.0 { continue }
+        let text = p.text()
+        let x = at.x - text_width(text.len(), p.size) * 0.5
+        draw_line_of_text(mut d, mut f, sp, text, x, at.y, p.size, p.color.with_alpha(std.f32.min(p.life / 0.4, 1.0)))
+    }
+}
+
+/// Line width for the overlays: two window pixels, whatever the size of the view.
+priv fn hairline(w: World) -> f32 { 2.0 / w.view.scale }
+
+/// The Harvesters' tractor beams, and the sprint meter under the ship.
+priv fn draw_beams(w: World, mut d: DrawList) {
+    let thin = hairline(w)
+    for c in w.colonists {
+        let .Abducted(h) = c.state else { continue }
+        let .Some(n) = w.enemy_index(h) else { continue }
+        let pulse = 0.5 + 0.5 * std.f32.sin(w.elapsed() * 30.0)
+        let color = C_GREEN.with_alpha(0.35 + 0.4 * pulse)
+        let top = w.on_screen(w.enemies[n].pos).add(vec2(0.0, -10.0))
+        let bottom = w.on_screen(c.pos)
+        d.line(top.add(vec2(-7.0, 0.0)), bottom.add(vec2(-3.0, 0.0)), thin, color)
+        d.line(top.add(vec2(7.0, 0.0)), bottom.add(vec2(3.0, 0.0)), thin, color)
+    }
+    // Only while the meter is not full; dim while locked.
+    if !w.ps.alive || w.ps.sprint >= 1.0 { return }
+    let base = w.on_screen(w.ps.pos).add(vec2(-18.0, -24.0))
+    let color = if w.ps.sprint_locked { C_AMBER_DIM.with_alpha(0.7) } else { C_GREEN.with_alpha(0.8) }
+    d.line(base, base.add(vec2(36.0, 0.0)), thin, C_WHITE.with_alpha(0.15))
+    d.line(base, base.add(vec2(36.0 * w.ps.sprint, 0.0)), thin, color)
+}
+
+/// The scanner: the whole world squeezed into a strip at the top of the screen.
+@derive(Copy)
+priv struct Scanner {
+    center: Vec2
+    size: Vec2
+    cam: f32
+    thin: f32
+}
+
+/// Where a world position shows on the scanner.
+priv fn Scanner.map(s: Scanner, p: Vec2) -> Vec2 {
+    let x = wrap_delta(p.x - s.cam) / WORLD_W * s.size.x
+    let y = std.f32.clamp((p.y - VOID_FLOOR) / (TOP_Y - VOID_FLOOR), 0.0, 1.0) - 0.5
+    s.center.add(vec2(x, y * (s.size.y - 8.0)))
+}
+
+priv fn Scanner.dash(s: Scanner, mut d: DrawList, p: Vec2, half: f32, c: Color) {
+    d.line(p.sub(vec2(half, 0.0)), p.add(vec2(half, 0.0)), s.thin, c)
+}
+
+priv fn draw_scanner(w: World, mut d: DrawList) {
+    let size = vec2(std.f32.min(w.view.w * 0.36, 480.0), 46.0)
+    let s = Scanner { center: vec2(0.0, w.view.h * 0.5 - 12.0 - size.y * 0.5), size, cam: w.cam.x, thin: hairline(w) }
+    d.frame(s.center, size, s.thin, if w.game.phase is .Void { C_RED_DIM } else { C_CYAN_DIM })
+    // The part of the world currently on screen.
+    d.frame(s.center, vec2(w.view.w / WORLD_W * size.x, size.y + 6.0), s.thin, C_WHITE.with_alpha(0.5))
+    if w.game.phase is .Planet { scan_ground(w, s, mut d) }
+    for o in w.domes { scan_dome(o, s, mut d) }
+    scan_colonists(w, s, mut d)
+    for e in w.enemies {
+        let half: f32 = match e.kind {
+            .Stinger => 1.0
+            .Miner => 3.5
+            _ => 2.0
+        }
+        s.dash(mut d, s.map(e.pos), half, e.kind.color(e.elite))
+    }
+    for m in w.mines { s.dash(mut d, s.map(m.pos), 1.0, C_FLAME) }
+    for p in w.pickups { s.dash(mut d, s.map(p.pos), 1.5, p.kind.color()) }
+    for f in w.flares { scan_flare(f, s, mut d) }
+    if w.ps.alive {
+        let p = s.map(w.ps.pos)
+        s.dash(mut d, p, 3.0, C_WHITE)
+        d.line(p.sub(vec2(0.0, 2.5)), p.add(vec2(0.0, 2.5)), s.thin, C_WHITE)
+    }
+}
+
+priv fn scan_ground(w: World, s: Scanner, mut d: DrawList) {
+    let steps: u32 = 72
+    let last = Vec2 {}
+    for i in 0..=steps {
+        let x = w.cam.x + (i.to_f32() / steps.to_f32() - 0.5) * WORLD_W * 0.999
+        let p = s.map(vec2(x, height(x)))
+        if i > 0 { d.line(last, p, s.thin, C_VIOLET_DIM.with_alpha(0.9)) }
+        last = p
+    }
+}
+
+/// A small arch, brighter and with a mast when the turret is on.
+priv fn scan_dome(o: Dome, s: Scanner, mut d: DrawList) {
+    let p = s.map(o.pos)
+    let c = if o.full() { C_AMBER } else { C_CYAN_DIM }
+    s.dash(mut d, p.add(vec2(0.0, 3.0)), 2.5, c)
+    d.line(p.add(vec2(-2.5, 0.0)), p.add(vec2(-2.5, 3.0)), s.thin, c)
+    d.line(p.add(vec2(2.5, 0.0)), p.add(vec2(2.5, 3.0)), s.thin, c)
+    if o.full() { d.line(p.add(vec2(0.0, 3.0)), p.add(vec2(0.0, 7.0)), s.thin, c) }
+}
+
+priv fn scan_colonists(w: World, s: Scanner, mut d: DrawList) {
+    let blink = even_tick(w.elapsed(), 8.0)
+    for c in w.colonists {
+        match c.state {
+            .Sheltered(_) => {}
+            .Walking | .Carried => s.dash(mut d, s.map(c.pos), 1.2, C_PEACH)
+            // Colonists in danger blink.
+            .Abducted(_) | .Falling => {
+                if blink { s.dash(mut d, s.map(c.pos), 2.5, C_WHITE) } else { s.dash(mut d, s.map(c.pos), 1.2, C_PEACH) }
+            }
+        }
+    }
+}
+
+/// A distress flare: a bright rising streak and pulsing ring, so you know where to rush.
+priv fn scan_flare(f: Flare, s: Scanner, mut d: DrawList) {
+    let fade = std.f32.clamp(f.life / 0.8, 0.0, 1.0)
+    let head = s.map(f.pos)
+    d.line(s.map(vec2(f.pos.x, f.origin_y)), head, s.thin, C_FLAME.with_alpha(0.85 * fade))
+    let pulse = std.f32.fract((FLARE_LIFE - f.life) * 2.2)
+    d.ring(head, 2.5 + pulse * 8.5, s.thin, C_RED.with_alpha((1.0 - pulse) * 0.9 * fade))
+    s.dash(mut d, head, 2.5, C_WHITE.with_alpha(fade))
+}

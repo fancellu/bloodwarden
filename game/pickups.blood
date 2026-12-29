@@ -1,0 +1,125 @@
+//! Pickups dropped by destroyed enemies: they drift down and must be caught before they reach
+//! the ground. A shield absorbs a hit that would otherwise destroy the ship; a powerup gives the
+//! ship a timed boost.
+namespace bloodwarden
+
+@derive(Copy, Eq)
+pub enum PickupKind { Shield, Power(Power) }
+
+pub fn PickupKind.color(k: PickupKind) -> Color {
+    match k {
+        .Shield => C_CYAN
+        .Power(p) => p.color()
+    }
+}
+
+pub fn PickupKind.label(k: PickupKind) -> Label {
+    match k {
+        .Shield => .Shield
+        .Power(p) => .Power(p)
+    }
+}
+
+const SINKING: Vec2 = vec2(0.0, -SHIELD_FALL)
+
+@derive(Copy)
+pub struct Pickup {
+    pub id: u64
+    pub kind: PickupKind
+    pub pos: Vec2
+    pub vel: Vec2 = SINKING
+    /// Seconds since it was dropped.
+    pub t: f32 = 0.0
+    /// Phase of its sideways sway, so neighbours do not move in step.
+    pub sway: f32 = 0.0
+    pub angle: f32 = 0.0
+    pub dead: bool = false
+}
+
+priv fn chance(k: Kind, elite: bool, base: f32, hive: f32) -> f32 {
+    let c = if k is .Hive { hive } else { base }
+    if elite { c * 2.0 } else { c }
+}
+
+/// Chance that a destroyed enemy of this kind drops a shield.
+pub fn drop_chance(k: Kind, elite: bool) -> f32 { chance(k, elite, SHIELD_DROP, SHIELD_DROP_HIVE) }
+
+/// Chance that a destroyed enemy of this kind drops a powerup.
+pub fn power_drop_chance(k: Kind, elite: bool) -> f32 { chance(k, elite, POWER_DROP, POWER_DROP_HIVE) }
+
+pub fn spawn_pickup(mut w: World, pos: Vec2, kind: PickupKind) -> u64 {
+    let id = w.new_id()
+    let sway = w.rng.range(0.0, 6.0)
+    w.pickups.push(Pickup { id, kind, pos, sway })
+    id
+}
+
+/// Rolls for what a destroyed enemy leaves behind.
+pub fn drop_pickup(mut w: World, en: Enemy) {
+    let shields: u64 = 0
+    for p in w.pickups { if p.kind is .Shield { shields += 1 } }
+    let powers = w.pickups.len() - shields
+    if shields < SHIELD_FALLING_MAX && w.rng.unit() < drop_chance(en.kind, en.elite) {
+        let _ = spawn_pickup(mut w, en.pos, .Shield)
+    } else if powers < POWER_FALLING_MAX && w.rng.unit() < power_drop_chance(en.kind, en.elite) {
+        let pick = POWERS[w.rng.index(POWERS.len())]
+        let _ = spawn_pickup(mut w, en.pos, .Power(pick))
+    }
+}
+
+/// Moves falling pickups, lets the ship catch them and removes those that reach the ground.
+pub fn update_pickups(mut w: World) {
+    let catching = w.playing() && w.ps.alive
+    let magnet = catching && w.game.power_on(.Magnet)
+    for i in 0..w.pickups.len() {
+        let s = w.pickups[i]
+        s.t += w.dt
+        let to_ship = delta(s.pos, w.ps.pos)
+        s.vel = if magnet && to_ship.len() < MAGNET_REACH {
+            to_ship.unit_or_zero().scale(MAGNET_PULL)
+        } else {
+            vec2(std.f32.sin(s.t * 1.7 + s.sway) * 22.0, -SHIELD_FALL)
+        }
+        // Shields spin; powerups only rock, so their symbols stay readable.
+        s.angle = if s.kind is .Shield { s.t * 1.3 } else { std.f32.sin(s.t * 2.2 + s.sway) * 0.3 }
+
+        if catching && to_ship.len() < SHIELD_REACH {
+            s.dead = true
+            catch_pickup(mut w, s)
+        } else if spent(w.game.phase, s) {
+            s.dead = true
+            w.effect(s.pos, s.kind.color().dim(0.4), .Spark)
+        }
+        w.pickups[i] = s
+    }
+    w.pickups.retain { p => !p.dead }
+}
+
+/// True once a pickup has reached the ground, or fizzled out where there is none.
+priv fn spent(phase: Phase, s: Pickup) -> bool {
+    match phase {
+        .Planet => s.pos.y <= height(s.pos.x) + 6.0
+        .Void => s.pos.y <= VOID_FLOOR || s.t > SHIELD_LIFE_VOID
+    }
+}
+
+priv fn catch_pickup(mut w: World, s: Pickup) {
+    let color = s.kind.color()
+    w.effect(s.pos, color, .Rescue)
+    match s.kind {
+        .Shield => {
+            if w.game.add_shield() {
+                w.play(.ShieldUp)
+            } else {
+                w.score(SHIELD_FULL_POINTS)
+                w.effect(s.pos, color, .Score(SHIELD_FULL_POINTS))
+                w.play(.Blip)
+            }
+        }
+        .Power(p) => {
+            w.game.grant_power(p)
+            w.effect(s.pos, color, .Label(.Power(p)))
+            w.play(.PowerUp)
+        }
+    }
+}

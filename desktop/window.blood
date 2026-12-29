@@ -1,0 +1,287 @@
+//! The window, its message queue, and the keyboard, pads and touches that arrive with it.
+namespace bloodwarden.desktop
+
+@repr(C)
+priv struct WindowClass {
+    size: u32
+    style: u32
+    proc: u64
+    class_extra: i32
+    window_extra: i32
+    instance: u64
+    icon: u64
+    cursor: u64
+    brush: u64
+    menu: u64
+    name: u64
+    small_icon: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct PixelFormat {
+    size: u16
+    version: u16
+    flags: u32
+    pixel_type: u8
+    color_bits: u8
+    // Everything after this is left at zero, which means "no preference".
+    rest_a: u16 = 0
+    rest_b: [u32; 7] = [0, 0, 0, 0, 0, 0, 0]
+}
+
+@repr(C) @derive(Copy)
+priv struct Message {
+    window: u64 = 0
+    kind: u32 = 0
+    wparam: u64 = 0
+    lparam: i64 = 0
+    time: u32 = 0
+    x: i32 = 0
+    y: i32 = 0
+    private: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Rect {
+    left: i32 = 0
+    top: i32 = 0
+    right: i32 = 0
+    bottom: i32 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Spot {
+    x: i32
+    y: i32
+}
+
+@repr(C) @derive(Copy)
+priv struct PadState {
+    packet: u32 = 0
+    buttons: u16 = 0
+    left_trigger: u8 = 0
+    right_trigger: u8 = 0
+    left_x: i16 = 0
+    left_y: i16 = 0
+    right_x: i16 = 0
+    right_y: i16 = 0
+}
+
+pub extern service Win {
+    fn register_class(c: WindowClass) -> u16 = "RegisterClassExA"
+    fn create_window(ex: u32, class: std.ffi.CStr, title: std.ffi.CStr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExA"
+    fn load_cursor(instance: u64, id: u64) -> u64 = "LoadCursorA"
+    fn get_dc(window: u64) -> u64 = "GetDC"
+    fn peek(mut m: Message, window: u64, first: u32, last: u32, remove: u32) -> i32 = "PeekMessageA"
+    fn translate(m: Message) -> i32 = "TranslateMessage"
+    fn dispatch(m: Message) -> i64 = "DispatchMessageA"
+    fn is_window(window: u64) -> i32 = "IsWindow"
+    fn client_rect(window: u64, mut r: Rect) -> i32 = "GetClientRect"
+    fn adjust_rect(mut r: Rect, style: u32, menu: i32, ex: u32, dpi: u32) -> i32 = "AdjustWindowRectExForDpi"
+    fn foreground() -> u64 = "GetForegroundWindow"
+    fn system_dpi() -> u32 = "GetDpiForSystem"
+    fn window_dpi(window: u64) -> u32 = "GetDpiForWindow"
+    fn dpi_awareness(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn pointer_type(id: u32, mut kind: u32) -> i32 = "GetPointerType"
+    fn to_client(window: u64, mut p: Spot) -> i32 = "ScreenToClient"
+    fn choose_format(dc: u64, f: PixelFormat) -> i32 = "ChoosePixelFormat"
+    fn set_format(dc: u64, id: i32, f: PixelFormat) -> i32 = "SetPixelFormat"
+    fn swap(dc: u64) -> i32 = "SwapBuffers"
+    fn module(name: std.ffi.CStr) -> u64 = "GetModuleHandleA"
+    fn proc_address(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn sleep(ms: u32) = "Sleep"
+    fn message_box(owner: u64, text: std.ffi.CStr, title: std.ffi.CStr, kind: u32) -> i32 = "MessageBoxA"
+    fn pad_state(pad: u32, mut s: PadState) -> u32 = "XInputGetState"
+}
+
+/// An open window and what its player is holding down.
+pub struct Window {
+    pub handle: u64
+    pub dc: u64
+    /// Keys held, by scan code; the second half is for the "extended" ones such as the arrows.
+    priv keys: Vec<bool>
+    priv fingers: Vec<bloodwarden.Finger> = []
+    /// Fingers that came and went between two frames: the game still gets to see them once.
+    priv brief: Vec<u64> = []
+    /// Which pads answered last time, and when to look for new ones.
+    priv pads: [bool; 4] = [false, false, false, false]
+    priv look_again: u32 = 0
+}
+
+const OVERLAPPED: u32 = 0x00CF0000
+const VISIBLE: u32 = 0x10000000
+const ARROW: u64 = 32512
+const PER_MONITOR_AWARE: i64 = -4
+/// Redraw when resized, and keep one device context for the window's whole life.
+const CLASS_STYLE: u32 = 0x23
+
+/// Opens the window, `width` x `height` inside its frame before scaling for the display.
+/// `None` when Windows refuses.
+pub fn Window.open(width: i32, height: i32) -> Option<Window> needs { Win } {
+    let _ = Win.dpi_awareness(PER_MONITOR_AWARE)
+    let dpi = Win.system_dpi()
+    let scale = dpi.to_i32()
+    let r = Rect { right: width * scale / 96, bottom: height * scale / 96 }
+    let _ = Win.adjust_rect(mut r, OVERLAPPED, 0, 0, dpi)
+
+    let name: std.ffi.CStr = c"Bloodwarden"
+    let instance = Win.module(c"bloodwarden.exe")
+    let _ = Win.register_class(WindowClass {
+        size: 80
+        style: CLASS_STYLE
+        // Windows' own default procedure: everything the game wants to know is in the message queue.
+        proc: Win.proc_address(Win.module(c"user32.dll"), c"DefWindowProcA")
+        class_extra: 0
+        window_extra: 0
+        instance
+        icon: 0
+        cursor: Win.load_cursor(0, ARROW)
+        brush: 0
+        menu: 0
+        name: name.as_ptr()
+        small_icon: 0
+    })
+    let at: i32 = std.i32.MIN
+    let handle = Win.create_window(0, name, c"Bloodwarden", OVERLAPPED | VISIBLE, at, at, r.right - r.left, r.bottom - r.top, 0, 0, instance, 0)
+    if handle == 0 { return .None }
+    let dc = Win.get_dc(handle)
+    // Draw to window, OpenGL, double buffered; 32-bit colour.
+    let f = PixelFormat { size: 40, version: 1, flags: 0x25, pixel_type: 0, color_bits: 32 }
+    if Win.set_format(dc, Win.choose_format(dc, f), f) == 0 { return .None }
+    .Some(Window { handle, dc, keys: Vec.filled<bool>(512, false) })
+}
+
+const KEY_DOWN: u32 = 0x0100
+const KEY_UP: u32 = 0x0101
+/// The same, for a key let go while Alt is held.
+const SYSTEM_KEY_UP: u32 = 0x0105
+const POINTER_UPDATE: u32 = 0x0245
+const POINTER_DOWN: u32 = 0x0246
+const POINTER_UP: u32 = 0x0247
+/// Windows took a touch away, for example for a gesture of its own.
+const POINTER_LOST: u32 = 0x024C
+const TOUCH: u32 = 2
+
+/// Handles waiting messages and reads the controls. `None` once the window has been closed.
+pub fn Window.poll(mut w: Window) -> Option<bloodwarden.RawInput> needs { Win } {
+    for id in w.brief { w.fingers.retain { f => f.id != id } }
+    w.brief.clear()
+    for f in mut w.fingers { f.fresh = false }
+    let tapped = Vec.filled<bool>(512, false)
+    let m = Message {}
+    while Win.peek(mut m, 0, 0, 0, 1) != 0 {
+        match m.kind {
+            KEY_DOWN => {
+                let key = scan_code(m)
+                // Bit 30 is set while Windows repeats a key that is already down.
+                if (m.lparam >> 30) & 1 == 0 { tapped[key] = true }
+                w.keys[key] = true
+            }
+            KEY_UP | SYSTEM_KEY_UP => w.keys[scan_code(m)] = false
+            POINTER_DOWN | POINTER_UPDATE | POINTER_UP => w.touched(m)
+            POINTER_LOST => {
+                let id = m.wparam & 0xFFFF
+                w.fingers.retain { f => f.id != id }
+            }
+            _ => {}
+        }
+        // Alt and F10 would open the window menu and stop the game, so those stay here. Alt+F4 is let
+        // through.
+        let system = m.kind == 0x0104 || m.kind == SYSTEM_KEY_UP || m.kind == 0x0106
+        if system && m.wparam != 0x73 { continue }
+        let _ = Win.translate(m)
+        let _ = Win.dispatch(m)
+    }
+    if Win.is_window(w.handle) == 0 { return .None }
+    // Another window has the player's attention now, and will get the "key up" messages.
+    if Win.foreground() != w.handle {
+        for k in mut w.keys { k = false }
+        w.fingers.clear()
+        w.brief.clear()
+    }
+
+    let r = Rect {}
+    let _ = Win.client_rect(w.handle, mut r)
+    let taps = buttons_of(tapped)
+    .Some(bloodwarden.RawInput {
+        width: r.right.to_f32()
+        height: r.bottom.to_f32()
+        touch_scale: std.f32.max(Win.window_dpi(w.handle).to_f32() / 96.0, 0.5)
+        keys: w.buttons()
+        tapped: taps
+        pads: w.read_pads()
+        fingers: w.fingers.clone()
+    })
+}
+
+/// A key by its place on the keyboard, whatever is printed on it.
+priv fn scan_code(m: Message) -> u64 { ((m.lparam >> 16) & 0x1FF).to_u64() }
+
+priv fn Window.buttons(w: Window) -> bloodwarden.Buttons { buttons_of(w.keys) }
+
+priv fn buttons_of(k: Vec<bool>) -> bloodwarden.Buttons {
+    bloodwarden.Buttons {
+        left: k[0x14B] || k[0x1E]
+        right: k[0x14D] || k[0x20]
+        up: k[0x148] || k[0x11]
+        down: k[0x150] || k[0x1F]
+        fire: k[0x39]
+        sprint: k[0x2A] || k[0x36]
+        missile: k[0x2D]
+        bomb: k[0x30]
+        pause: k[0x19]
+        enter: k[0x1C] || k[0x11C]
+    }
+}
+
+priv fn Window.touched(mut w: Window, m: Message) needs { Win } {
+    let id = (m.wparam & 0xFFFF).to_u32()
+    let kind: u32 = 0
+    if Win.pointer_type(id, mut kind) == 0 || kind != TOUCH { return }
+    let p = Spot { x: m.lparam.to_i16().to_i32(), y: (m.lparam >> 16).to_i16().to_i32() }
+    let _ = Win.to_client(w.handle, mut p)
+    let pos = bloodwarden.vec2(p.x.to_f32(), p.y.to_f32())
+    let finger = id.to_u64()
+    if m.kind == POINTER_UP {
+        if w.fingers.find_index({ f => f.id == finger && f.fresh }).is_some() {
+            w.brief.push(finger)
+        } else {
+            w.fingers.retain { f => f.id != finger }
+        }
+    } else if m.kind == POINTER_DOWN {
+        w.fingers.push(bloodwarden.Finger { id: finger, pos, fresh: true })
+    } else {
+        for f in mut w.fingers { if f.id == finger { f.pos = pos } }
+    }
+}
+
+priv fn stick(v: i16) -> f32 { std.f32.max(v.to_f32() / 32767.0, -1.0) }
+
+priv fn Window.read_pads(mut w: Window) -> Vec<bloodwarden.Pad> needs { Win } {
+    // Asking about a pad that is not there is slow, so new ones are only looked for now and then.
+    let look = w.look_again == 0
+    w.look_again = if look { 120 } else { w.look_again - 1 }
+    let out: Vec<bloodwarden.Pad> = []
+    for i in 0u32..4 {
+        let n = i.to_u64()
+        let s = PadState {}
+        w.pads[n] = (w.pads[n] || look) && Win.pad_state(i, mut s) == 0
+        let b = if w.pads[n] { s.buttons } else { 0 }
+        // A missing pad keeps its place, with nothing held.
+        out.push(bloodwarden.Pad {
+            held: bloodwarden.Buttons {
+                up: b & 0x0001 != 0
+                down: b & 0x0002 != 0
+                left: b & 0x0004 != 0
+                right: b & 0x0008 != 0
+                pause: b & 0x0010 != 0
+                sprint: b & 0x0200 != 0
+                fire: b & 0x1000 != 0
+                bomb: b & 0x2000 != 0
+                missile: b & 0x4000 != 0
+            }
+            stick: if w.pads[n] { bloodwarden.vec2(stick(s.left_x), stick(s.left_y)) } else { bloodwarden.vec2(0.0, 0.0) }
+        })
+    }
+    out
+}

@@ -1,0 +1,159 @@
+//! Whole frames: state changes, saving, and long self-played games.
+namespace bloodwarden
+
+/// Holds a best score of 500 from earlier.
+priv layer Store.Full: Store {
+    fn read() -> Option<str> { .Some("500,7") }
+    fn write(_text: str) {}
+    fn now() -> u64 { 1_794_787_200 }
+}
+
+priv fn press(start: bool, pause: bool) -> RawInput { RawInput { tapped: Buttons { enter: start, pause } } }
+
+priv fn tick(mut w: World, raw: RawInput) needs { Store } {
+    let none: Option<Demo> = .None
+    step(mut w, raw, 1.0 / 60.0, mut none)
+}
+
+test "start, pause, resume, game over and restart" {
+    provide { Store.Null } {
+        let w = World {}
+        tick(mut w, RawInput {})
+        assert w.state is .Title && w.player.is_none()
+        tick(mut w, press(true, false))
+        // A state change takes effect at the start of the next frame.
+        assert w.state is .Title
+        tick(mut w, RawInput {})
+        assert w.state is .Playing
+        assert w.player.is_some() && w.colonists.len() == COLONISTS && w.domes.len() == DOMES
+        assert take_sounds(mut w).contains(.WaveStart)
+
+        tick(mut w, press(false, true))
+        tick(mut w, RawInput {})
+        assert w.state is .Paused
+        let t = w.banner.t
+        w.flash = 1.0
+        tick(mut w, RawInput {})
+        // The banner holds while paused; the flash still fades.
+        assert w.banner.t == t && w.flash < 1.0
+        tick(mut w, press(true, false))
+        tick(mut w, RawInput {})
+        assert w.state is .Playing && w.player.is_some()
+
+        let _ = w.game.add_score(700)
+        w.game.lives = 0
+        w.player = .None
+        w.ps.alive = false
+        w.ps.respawn = 0.0
+        tick(mut w, RawInput {})
+        tick(mut w, RawInput {})
+        assert w.state is .GameOver
+        assert w.saved.best == .Some(Best { score: 700, when: 1_794_787_200 })
+        // A press straight away is ignored.
+        tick(mut w, press(true, false))
+        tick(mut w, RawInput {})
+        assert w.state is .GameOver
+        for _i in 0..90 { tick(mut w, RawInput {}) }
+        tick(mut w, press(true, false))
+        tick(mut w, RawInput {})
+        assert w.state is .Playing
+        assert w.game.score == 0 && w.game.high == 700 && w.game.lives == START_LIVES
+    }
+}
+
+test "the best score is read at the start" {
+    provide { Store.Full } {
+        let w = World {}
+        load_best(mut w)
+        assert w.game.high == 500
+        assert w.saved.best == .Some(Best { score: 500, when: 7 })
+    }
+}
+
+test "a best survives a round trip and junk is ignored" {
+    let b = Best { score: 123_450, when: 1_794_787_200 }
+    assert decode_best(b.encode()) == .Some(b)
+    assert decode_best(" 42,7\n") == .Some(Best { score: 42, when: 7 })
+    for bad in ["", "abc", "12", "12,", ",5", "-1,5", "1,x", "99999999999,1"] { assert decode_best(bad) == .None }
+}
+
+test "dates are shown as day, month, year" {
+    assert date_text(0) == "01 JAN 1970"
+    assert date_text(951_782_400) == "29 FEB 2000"
+    assert date_text(1_794_787_200 + 86_399) == "16 NOV 2026"
+}
+
+test "only a higher score is stored, and never in the demo" {
+    provide { Store.Null } {
+        let s = SavedBest { best: .Some(Best { score: 500, when: 1 }), enabled: false }
+        s.store(900)
+        assert s.best == .Some(Best { score: 500, when: 1 })
+        s.enabled = true
+        s.store(400)
+        assert s.best == .Some(Best { score: 500, when: 1 })
+        s.store(900)
+        assert s.best == .Some(Best { score: 900, when: 1_794_787_200 })
+    }
+}
+
+priv fn sane(p: Vec2) -> bool { p.x >= 0.0 && p.x <= WORLD_W && std.f32.is_finite(p.y) }
+
+/// Everything in play is somewhere real, and refers only to things that make sense.
+priv fn check_world(w: World) {
+    for e in w.enemies { assert sane(e.pos) && std.f32.is_finite(e.vel.x) && e.hp > 0 && !e.dead }
+    for c in w.colonists { assert sane(c.pos) && !c.dead }
+    for d in w.domes { assert d.housed <= DOME_CAPACITY }
+    assert w.colonists.len() <= COLONISTS
+    assert w.mines.len() <= MAX_MINES
+    assert w.bolts.len() <= LASER_MAX
+    assert w.particles.len() < 6000
+    if w.player is .Some(p) { assert sane(p.pos) && p.pos.y >= VOID_FLOOR - 20.0 && p.pos.y <= TOP_Y + 20.0 }
+}
+
+/// Plays `secs` seconds by itself and returns the world it ends in.
+priv fn play(demo: Demo, secs: f32) -> World needs { Store } {
+    let w = World {}
+    let pilot: Option<Demo> = .Some(demo)
+    let raw = RawInput {}
+    for i in 0..(secs * 60.0).to_u64() {
+        step(mut w, raw, 1.0 / 60.0, mut pilot)
+        let _ = take_sounds(mut w)
+        if i % 30 == 0 { check_world(w) }
+    }
+    w
+}
+
+test "a long self-played game holds together" {
+    provide { Store.Null } {
+        let w = play(Demo {}, 240.0)
+        assert w.game.high > 1000
+        assert w.last_id > 100
+    }
+}
+
+test "the void phase plays through" {
+    provide { Store.Null } {
+        let w = play(Demo { ruin: true }, 120.0)
+        assert w.game.high > 1000
+    }
+}
+
+test "the carry demo sets three colonists down at the dome" {
+    provide { Store.Null } {
+        let w = play(Demo { carry: true, dome: true }, 14.5)
+        let inside: u32 = 0
+        for d in w.domes { inside += d.housed }
+        assert inside == DOME_CAPACITY
+    }
+}
+
+test "the other demos run" {
+    provide { Store.Null } {
+        assert play(Demo { dome: true }, 10.0).game.score > 0
+        assert play(Demo { flare: true }, 6.0).flares.len() == 2
+        assert play(Demo { miner: true }, 6.0).mines.len() >= 5
+        assert play(Demo { gallery: true, power: true }, 7.5).pickups.len() == 7
+        assert play(Demo { gallery: true }, 3.3).enemies.len() >= 12
+        assert play(Demo { power: true }, 40.0).game.high > 0
+    }
+}

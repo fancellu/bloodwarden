@@ -1,0 +1,235 @@
+//! Score readouts, announcements, menus, the screen flash and touch controls: everything drawn flat
+//! on the screen, after bloom. It is laid out in view units, so it scales with the play field.
+namespace bloodwarden
+
+/// A layer of text and panels, in view units from the top left of the screen.
+@derive(Copy)
+pub struct Panel {
+    w: f32
+    h: f32
+    sp: TextSpace
+}
+
+@derive(Copy)
+priv enum Align { Left, Center, Right }
+
+/// Writes `s` with the top of its first line at `y`. `x` is the left end, middle or right end.
+priv fn write(p: Panel, mut d: DrawList, mut f: Font, s: str, at: Vec2, size: f32, align: Align, c: Color) {
+    let y = at.y
+    for line in s.split("\n") {
+        let wide = text_width(line.len(), size)
+        let x = match align {
+            .Left => at.x
+            .Center => at.x - wide * 0.5
+            .Right => at.x - wide
+        }
+        draw_line_of_text(mut d, mut f, p.sp, line, x, y + LINE * size * 0.5, size, c)
+        y += LINE * size
+    }
+}
+
+/// Covers the whole screen with one colour.
+priv fn wash(p: Panel, mut d: DrawList, c: Color) { if c.a > 0.0 { d.rect(Vec2 {}, vec2(p.w, p.h), c) } }
+
+priv fn hud_panel(w: World) -> Panel { Panel { w: w.view.w, h: w.view.h, sp: TextSpace { scale: w.view.scale, up: false, crisp: true } } }
+
+/// Fills `d` with everything flat on the screen.
+pub fn draw_hud(w: World, mut f: Font, mut d: DrawList) {
+    let p = hud_panel(w)
+    wash(p, mut d, rgba(1.0, 1.0, 1.0, w.flash * w.flash * 0.85))
+    if !(w.state is .Title) {
+        write(p, mut d, mut f, score_text(w), vec2(14.0, 10.0), 22.0, .Left, rgb(0.7, 0.95, 1.0))
+        write(p, mut d, mut f, status_text(w), vec2(p.w - 14.0, 10.0), 16.0, .Right, rgb(1.0, 0.8, 0.95))
+        draw_banner(w, p, mut d, mut f)
+    }
+    match w.state {
+        .Title => draw_title(w, p, mut d, mut f)
+        .Paused => draw_paused(w, p, mut d, mut f)
+        .GameOver => draw_game_over(w, p, mut d, mut f)
+        .Playing => draw_touch(w, p, mut d, mut f)
+    }
+}
+
+/// A score with leading zeros.
+priv fn score_digits(n: u32) -> str { pad_left("$n", 7, "0") }
+
+pub fn score_text(w: World) -> str {
+    let out = "SCORE ${score_digits(w.game.score)}\nBEST  ${score_digits(w.game.high)}"
+    let mult = w.game.multiplier()
+    if mult > 1 { out.push("\nCOMBO x$mult") }
+    // Active powerups with whole seconds left; each blinks as it is about to run out.
+    let blink_off = even_tick(w.elapsed(), 6.0)
+    for p in POWERS {
+        let left = w.game.power_left(p)
+        if left <= 0.0 { continue }
+        out.push("\n")
+        // Its line stays in place while the entry blinks out.
+        if left < POWER_WARN && blink_off { continue }
+        let secs = std.f32.ceil(left).to_u32()
+        out.push("${pad_right(p.name(), 12)} ${pad_left("$secs", 2, " ")}")
+    }
+    out
+}
+
+/// Two right-aligned columns; the font is monospaced, so padding lines them up.
+priv fn row(a: str, b: str) -> str { "${pad_left(a, 12, " ")}   ${pad_left(b, 16, " ")}" }
+
+pub fn status_text(w: World) -> str {
+    let g = w.game
+    let ships = row("SHIPS ${g.lives}", "SHIELDS ${g.shields}")
+    let arms = row("BOMBS ${g.bombs}", "MISSILES ${g.missiles}")
+    "WAVE ${g.wave}\n$ships\n$arms\n${people_text(w)}"
+}
+
+priv fn people_text(w: World) -> str {
+    if w.game.phase is .Void { return "VOID - ${w.game.void_waves_left} WAVES TO REBUILD" }
+    let people = "COLONISTS ${w.colonists.len()}"
+    let n = w.ps.carried
+    if n == 0 { people } else { row(people, "(x${std.num.min(n, CARRY_BONUS_MAX)}) CARRYING $n") }
+}
+
+/// Fades in quickly, lingers, fades out.
+priv fn draw_banner(w: World, p: Panel, mut d: DrawList, mut f: Font) {
+    let b = w.banner
+    let a = std.f32.min(b.t / 0.6, 1.0) * std.f32.clamp((BANNER_TIME - b.t) / 0.25, 0.0, 1.0)
+    let main = if w.game.phase is .Void { C_RED } else { C_CYAN }
+    let top = p.h * 0.3
+    write(p, mut d, mut f, b.text, vec2(p.w * 0.5, top), 54.0, .Center, main.with_alpha(a))
+    write(p, mut d, mut f, b.sub, vec2(p.w * 0.5, top + 54.0 * LINE + 8.0), 20.0, .Center, rgba(1.0, 1.0, 1.0, a * 0.85))
+}
+
+// --- Menus -------------------------------------------------------------------------------------
+
+/// One entry in a centred column: some text, or just a space when `text` is empty.
+priv struct Entry {
+    text: str = ""
+    size: f32 = 0.0
+    color: Color = C_NONE
+    /// Extra room, for spacers.
+    gap: f32 = 0.0
+}
+
+priv fn entry(text: str, size: f32, color: Color) -> Entry { Entry { text: text.clone(), size, color } }
+
+priv fn spacer(gap: f32) -> Entry { Entry { gap } }
+
+/// Empty text takes no room of its own.
+priv fn Entry.height(e: Entry) -> f32 {
+    if e.text.is_empty() { e.gap } else { e.text.split("\n").len().to_f32() * LINE * e.size }
+}
+
+/// Space between the entries of a menu.
+const MENU_GAP: f32 = 14.0
+
+/// Where a centred column of entries starts.
+priv fn column_top(p: Panel, entries: Vec<Entry>) -> f32 {
+    let tall = MENU_GAP * (entries.len() - 1).to_f32()
+    for e in entries { tall += e.height() }
+    (p.h - tall) * 0.5
+}
+
+/// Stacks entries down the middle of the screen.
+priv fn column(p: Panel, mut d: DrawList, mut f: Font, entries: Vec<Entry>) {
+    let y = column_top(p, entries)
+    for e in entries {
+        if e.size > 0.0 { write(p, mut d, mut f, e.text, vec2(p.w * 0.5, y), e.size, .Center, e.color) }
+        y += e.height() + MENU_GAP
+    }
+}
+
+/// The colour of a "press start" line.
+priv fn blinking(w: World) -> Color { C_WHITE.with_alpha(0.35 + 0.65 * (0.5 + 0.5 * std.f32.sin(w.elapsed() * 4.0))) }
+
+const LEGEND: str = "${NAME_HARVESTER}S ABDUCT COLONISTS - SHOOT THEM AND CATCH WHO FALLS\nAN ESCAPED $NAME_HARVESTER BECOMES A $NAME_WRAITH\n${NAME_HIVE}S BURST INTO ${NAME_STINGER}S - ${NAME_MINER}S LAY DRIFTING MINES - ${NAME_STALKER}S HUNT THE SLOW\nCATCH FALLING SHIELDS AND POWERUPS\nSET COLONISTS DOWN AT A DOME TO SHELTER THEM AND ARM ITS TURRET\nLOSE EVERY COLONIST AND THE PLANET IS GONE"
+
+const CONTROLS: str = "KEYS   ARROWS/WASD MOVE - SPACE LASER - X MISSILE - B BOMB - SHIFT SPRINT - P PAUSE\nPAD    STICK MOVE - A LASER - X MISSILE - B BOMB - RB SPRINT - START PAUSE\nTOUCH  LEFT THUMB STEERS - BUTTONS ON THE RIGHT"
+
+/// The remembered best with the date it was set; nothing at all before the first score.
+pub fn best_text(w: World) -> str {
+    if w.saved.best is .Some(b) && b.score >= w.game.high { return "BEST ${score_digits(b.score)} - ${date_text(b.when)}" }
+    if w.game.high > 0 { "BEST ${score_digits(w.game.high)}" } else { "" }
+}
+
+const TITLE_SIZE: f32 = 92.0
+
+priv fn pale() -> Color { rgb(0.55, 0.65, 0.8) }
+
+priv fn title_entries(w: World) -> Vec<Entry> {
+    [
+        entry(TITLE, TITLE_SIZE, C_CRIMSON)
+        entry("DEFEND THE COLONY", 22.0, C_MAGENTA)
+        spacer(18.0)
+        entry(LEGEND, 15.0, pale())
+        spacer(6.0)
+        entry(CONTROLS, 14.0, pale())
+        spacer(18.0)
+        entry("PRESS SPACE, (A) OR TAP TO START", 24.0, blinking(w))
+        entry(best_text(w), 16.0, C_AMBER)
+    ]
+}
+
+priv fn draw_title(w: World, p: Panel, mut d: DrawList, mut f: Font) {
+    column(p, mut d, mut f, title_entries(w))
+    write(p, mut d, mut f, REPO_URL, vec2(p.w * 0.5, 40.0), 13.0, .Center, pale())
+}
+
+/// Lights up the scene right behind the title, slowly throbbing. The bloom spreads that light around
+/// the letters, which the HUD then draws on top, crisp and in their true colour.
+pub fn draw_title_glow(w: World, mut f: Font, mut d: DrawList) {
+    let p = hud_panel(w)
+    let y = p.h * 0.5 - column_top(p, title_entries(w)) - LINE * TITLE_SIZE * 0.5
+    let beat = 0.65 + 0.35 * std.f32.sin(w.elapsed() * 1.6)
+    let sp = TextSpace { scale: w.view.scale, up: true, crisp: true }
+    draw_line_of_text(mut d, mut f, sp, TITLE, -text_width(TITLE.len(), TITLE_SIZE) * 0.5, y, TITLE_SIZE, C_CRIMSON_LIGHT.dim(beat))
+}
+
+priv fn draw_paused(w: World, p: Panel, mut d: DrawList, mut f: Font) {
+    wash(p, mut d, rgba(0.0, 0.0, 0.02, 0.55))
+    column(p, mut d, mut f, [
+        entry("PAUSED", 64.0, C_CYAN)
+        entry("PRESS P, START OR TAP TO RESUME", 20.0, blinking(w))
+    ])
+}
+
+priv fn draw_game_over(w: World, p: Panel, mut d: DrawList, mut f: Font) {
+    let best = w.game.score > 0 && w.game.score >= w.game.high
+    wash(p, mut d, rgba(0.02, 0.0, 0.0, 0.45))
+    column(p, mut d, mut f, [
+        entry("GAME OVER", 76.0, C_RED)
+        entry("SCORE ${score_digits(w.game.score)}   WAVE ${w.game.wave}", 26.0, C_WHITE)
+        entry(if best { "NEW BEST SCORE" } else { "" }, 20.0, C_AMBER)
+        spacer(14.0)
+        entry("PRESS SPACE, (A) OR TAP TO PLAY AGAIN", 22.0, blinking(w))
+    ])
+}
+
+// --- Touch controls ----------------------------------------------------------------------------
+
+/// Shown from the first touch on. They are laid out in window pixels, so that they stay the size of
+/// a thumb.
+priv fn draw_touch(w: World, p: Panel, mut d: DrawList, mut f: Font) {
+    let ts = w.touch
+    if !ts.used { return }
+    let k = p.sp.scale
+    let lay = touch_layout(p.w * k, p.h * k, ts.touch_scale)
+    let range = stick_range(ts.touch_scale)
+    if ts.stick is .Some(s) {
+        let knob = s.origin.add(s.at.sub(s.origin).clamp_len(range))
+        button(p, mut d, mut f, Disc { at: s.origin, r: range }, "", rgb(0.6, 0.9, 1.0), false)
+        button(p, mut d, mut f, Disc { at: knob, r: range * 0.45 }, "", rgb(0.8, 1.0, 1.0), true)
+    }
+    button(p, mut d, mut f, lay.fire, "FIRE", rgb(0.4, 1.0, 1.0), ts.fire)
+    button(p, mut d, mut f, lay.missile, "MISSILE", rgb(1.0, 0.7, 0.2), ts.missile)
+    button(p, mut d, mut f, lay.bomb, "BOMB", rgb(1.0, 0.3, 0.8), ts.bomb)
+    button(p, mut d, mut f, lay.sprint, "SPRINT", rgb(0.5, 1.0, 0.5), ts.sprint)
+    button(p, mut d, mut f, lay.pause, "II", rgb(1.0, 1.0, 1.0), false)
+}
+
+priv fn button(p: Panel, mut d: DrawList, mut f: Font, at: Disc, label: str, c: Color, pressed: bool) {
+    let k = 1.0 / p.sp.scale
+    let mid = at.at.scale(k)
+    let r = at.r * k
+    d.disc(mid, r, c.with_alpha(if pressed { 0.32 } else { 0.10 }))
+    d.ring(mid, r - 1.0, 2.0, c.with_alpha(0.55))
+    write(p, mut d, mut f, label, vec2(mid.x, mid.y - 13.0 * LINE * 0.5), 13.0, .Center, c.with_alpha(0.8))
+}

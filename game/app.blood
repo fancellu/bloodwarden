@@ -1,0 +1,41 @@
+//! The game as a platform sees it: make an `App`, then call `frame` for every picture.
+namespace bloodwarden
+
+pub struct App {
+    pub world: World
+    pub demo: Option<Demo>
+    priv scenery: Scenery
+    priv font: Font
+    priv renderer: Renderer
+    priv scene: DrawList
+    priv hud: DrawList
+}
+
+/// Sets the game up on its title screen. With a `demo` it plays itself and saves no scores.
+pub fn App.open(demo: Option<Demo>) -> App needs { Speaker, Store } {
+    let world = World {}
+    load_best(mut world)
+    world.saved.enabled = demo.is_none()
+    // The sky is drawn with the first numbers from the generator, so it is the same every time.
+    let scenery = Scenery.new(mut world.rng)
+    load_sounds()
+    App { world, demo, scenery, font: Font.new(), renderer: Renderer {}, scene: DrawList {}, hud: DrawList {} }
+}
+
+/// Advances the game by `dt` seconds, plays its sounds and draws it.
+pub fn App.frame(mut a: App, raw: RawInput, dt: f32, lite: bool) needs { Gpu, Speaker, Store } {
+    step(mut a.world, raw, dt, mut a.demo)
+    play_sounds(mut a.world)
+    a.font.begin()
+    a.scene.clear()
+    a.hud.clear()
+    draw_scene(a.world, a.scenery, mut a.font, mut a.scene)
+    draw_hud(a.world, mut a.font, mut a.hud)
+    a.renderer.render(a.world, mut a.font, a.scene, a.hud, raw.width.to_u32(), raw.height.to_u32(), lite)
+}
+
+/// The graphics card lost everything it was given (a browser may do this at any time).
+pub fn App.graphics_lost(mut a: App) {
+    a.renderer.lost()
+    a.font.restart()
+}
