@@ -64,10 +64,34 @@ python -m http.server -d dist 8080
 Then open <http://localhost:8080>. `dist/` is a self-contained static site with relative paths; upload it to any static
 host. It needs WebGL2, which every current browser has.
 
-| | Bloodwarden | Starwarden |
+### Size
+
+All release builds, as made by the commands above and by Starwarden's own README:
+
+| Release build | Bloodwarden | Starwarden |
 | --- | --- | --- |
-| Browser download (uncompressed) | 0.4 MB | 29 MB |
-| Windows program | 1.1 MB | - |
+| Windows program | 1.0 MB | 62 MB |
+| WebAssembly file | 0.36 MB | 28 MB |
+| The same, as Vercel sends it (compressed) | 0.15 MB | 7.2 MB |
+
+Debug builds of the Windows programs are 1.8 MB and 87 MB. Sizes are as Windows shows them (1 MB is
+1,048,576 bytes), measured in December 2026.
+
+`blood build` always makes a release build unless you add `--dev`. For a smaller one, add `--opt z --lto full`:
+
+| Windows program | Size |
+| --- | --- |
+| `--dev` | 1,809 KB |
+| `--lto thin` (the command above) | 1,055 KB |
+| no options | 1,024 KB |
+| `--lto full` | 951 KB |
+| `--opt z` | 716 KB |
+| `--opt z --lto full` | 619 KB |
+
+The game is light enough that this costs no speed worth measuring: thin, full and smallest all take about 6% of one
+processor core.
+
+### Best score
 
 The best score is kept in `%APPDATA%\Bloodwarden\best.txt`, or in the browser's local storage. It is separate from
 Starwarden's.
