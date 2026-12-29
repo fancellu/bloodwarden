@@ -106,10 +106,53 @@ bright, and the HUD's crimson ones go exactly on top.
 
 When you add a rule, break it on purpose once and see a test fail. An audit found eight rules that no test noticed.
 
-## Diagrams
+## The look
 
-`docs/hosts`, `frame` and `colonist` are hand-placed SVG in a web page, each with a picture of it for Markdown. When a
-change makes one wrong, edit the `.html` and take the `.png` again at 1200 pixels wide and 1.5 scale.
+The documentation follows [blood-lang.org](https://blood-lang.org), as many Blood projects do. GitHub allows no styling in
+Markdown, so the look lives in pictures and badges, and the Markdown stays plain. This is for the documentation only: the
+game keeps Starwarden's neon.
+
+**How it is made.** `banner`, `tutorial`, `size`, `hosts`, `frame` and `colonist` in `docs/` are each a web page and a
+picture of it. They share `docs/style/blood.css`. Edit the `.html`, never the `.png`, then draw them all again and look at
+them:
+
+```sh
+python tools/draw_docs.py
+```
+
+**Colours**
+
+| Name | Value | Use |
+| --- | --- | --- |
+| ground | `#0c0c0c` | Behind everything. Never pure black, never tinted |
+| panel | `#161616` | A box on the ground |
+| white | `#f2f2f2` | What matters: names, results |
+| grey | `#a2a2a2` | Explanation |
+| dim | `#8a8a8a` | Table headings. The darkest that text may be |
+| red | `#dc1f3a` | The only accent: wordmark, stamps, bars, the one box a diagram is about |
+| red text | `#f4475f` | Small red words, which need more light than an area does |
+| gold | `#cdb67f` | Diagrams only: the world outside the game. The site uses it for strings in code |
+
+**Type.** Anton, in red capitals, for the wordmark only. OpenMono for everything else, 400 for grey and 500 for white.
+OpenMono Cond in white capitals for the title of a diagram.
+
+**Parts**
+
+- **Stamp:** black capitals on red ink with rough edges (`.stamp`). It marks the claim in a sentence: a fact or a number, in
+  one to three words. At most one in a sentence, and four in a picture.
+- **Lead:** a grey sentence, a small red triangle, then a white one with the point (`.lead`).
+- **Bar:** solid red on a hatched track, and the track is 100% (`.track`). Lengths are true, however short.
+- **Dots:** art is a real screenshot printed in white dots, with the enemy and the ship's fins in red. Do not draw or
+  generate art for it.
+- **Boxes:** thin outlines, corners of 2, no shadows and no gradients. Dashed means messages, or an end.
+
+**Words.** In pictures, sentences are short and start in lower case, though names keep their capitals. Every picture has
+alt text with all its numbers. Markdown is ordinary prose with ordinary capitals.
+
+**Badges** are shields.io, `style=flat-square`, `dc1f3a` with `labelColor=161616`: four at most, and none that says nothing.
+
+**Do not** use Blood's own drop or wordmark as ours, or suggest that this is an official project. Screenshots of the game
+stay in full colour.
 
 ## Style
 

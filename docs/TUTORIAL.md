@@ -1,4 +1,17 @@
-# How Bloodwarden works
+<p align="center">
+  <img src="tutorial.png" width="100%" alt="How Bloodwarden works: one game, two hosts, three services, and a frame you can read from top to bottom">
+</p>
+
+<p align="center">
+  <a href="../README.md">README</a> ·
+  <a href="#one-game-two-hosts">Hosts</a> ·
+  <a href="#the-frame">The frame</a> ·
+  <a href="#the-wrap-around-world">The world</a> ·
+  <a href="#enemies">Enemies</a> ·
+  <a href="#pictures-without-image-files">Pictures</a> ·
+  <a href="#sound-without-sound-files">Sound</a> ·
+  <a href="#where-to-start-changing-things">Change things</a>
+</p>
 
 A tour of the code for someone who can program and wants to understand, change or borrow from the
 game. It explains the ideas and points at the files; it does not walk through every line. The game
