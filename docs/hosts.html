@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bloodwarden · Architecture</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Geist', system-ui, sans-serif; background: #150f2b; color: #efeaff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 3rem 2rem; }
+    .frame { max-width: 1200px; width: 100%; min-width: 0; }
+    .eyebrow { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 0.66rem; font-weight: 500; letter-spacing: 0.18em; text-transform: uppercase; color: #b9b0d8; margin-bottom: 0.5rem; }
+    h1 { font-family: 'Instrument Serif', serif; font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem); font-weight: 400; letter-spacing: -0.02em; line-height: 1.15; margin-bottom: 1.5rem; }
+    .scroll { overflow-x: auto; }
+    svg { width: 100%; min-width: 1000px; display: block; }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture · Bloodwarden</p>
+    <h1>One game, two hosts</h1>
+    <div class="scroll">
+    <svg viewBox="0 0 1000 580" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="hosts-title hosts-desc">
+      <title id="hosts-title">One game, two hosts</title>
+      <desc id="hosts-desc">The pure game package receives input and frame time from a Windows host or a browser host, and asks for three services, Gpu, Speaker and Store, which each host implements with its own layers.</desc>
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#b9b0d8"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ff5c7a"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#5cc8f0"/></marker>
+      </defs>
+      <rect width="100%" height="100%" fill="#150f2b"/>
+      <rect x="376" y="216" width="248" height="240" rx="8" fill="rgba(239,234,255,0.02)" stroke="rgba(239,234,255,0.1)" stroke-width="0.8"/>
+      <rect x="470" y="220" width="60" height="12" rx="2" fill="#150f2b"/>
+      <text x="500" y="229" fill="#a097c6" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">SERVICES</text>
+      <line x1="280" y1="116" x2="400" y2="116" stroke="#b9b0d8" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <path d="M 720,116 H 600" fill="none" stroke="#b9b0d8" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <line x1="500" y1="168" x2="500" y2="216" stroke="#ff5c7a" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+      <line x1="400" y1="280" x2="280" y2="280" stroke="#5cc8f0" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <line x1="600" y1="280" x2="720" y2="280" stroke="#5cc8f0" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <line x1="400" y1="348" x2="280" y2="348" stroke="#5cc8f0" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <line x1="600" y1="348" x2="720" y2="348" stroke="#5cc8f0" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <line x1="400" y1="416" x2="280" y2="416" stroke="#5cc8f0" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <line x1="600" y1="416" x2="720" y2="416" stroke="#5cc8f0" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <rect x="307" y="96" width="66" height="12" rx="2" fill="#150f2b"/>
+      <text x="340" y="105" fill="#b9b0d8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">INPUT + DT</text>
+      <rect x="627" y="96" width="66" height="12" rx="2" fill="#150f2b"/>
+      <text x="660" y="105" fill="#b9b0d8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">INPUT + DT</text>
+      <rect x="508" y="184" width="38" height="12" rx="2" fill="#150f2b"/>
+      <text x="527" y="193" fill="#ff5c7a" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">NEEDS</text>
+      <rect x="321" y="260" width="38" height="12" rx="2" fill="#150f2b"/>
+      <text x="340" y="269" fill="#5cc8f0" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">LAYER</text>
+      <rect x="641" y="260" width="38" height="12" rx="2" fill="#150f2b"/>
+      <text x="660" y="269" fill="#5cc8f0" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">LAYER</text>
+      <rect x="40" y="64" width="240" height="392" rx="6" fill="#150f2b"/>
+      <rect x="40" y="64" width="240" height="392" rx="6" fill="rgba(92,200,240,0.06)" stroke="#5cc8f0" stroke-width="1"/>
+      <rect x="48" y="72" width="48" height="12" rx="2" fill="transparent" stroke="rgba(92,200,240,0.5)" stroke-width="0.8"/>
+      <text x="72.0" y="81" fill="#5cc8f0" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">WINDOWS</text>
+      <text x="160" y="104" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">desktop/</text>
+      <rect x="720" y="64" width="240" height="392" rx="6" fill="#150f2b"/>
+      <rect x="720" y="64" width="240" height="392" rx="6" fill="rgba(92,200,240,0.06)" stroke="#5cc8f0" stroke-width="1"/>
+      <rect x="728" y="72" width="48" height="12" rx="2" fill="transparent" stroke="rgba(92,200,240,0.5)" stroke-width="0.8"/>
+      <text x="752.0" y="81" fill="#5cc8f0" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">BROWSER</text>
+      <text x="840" y="104" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">web/</text>
+      <rect x="400" y="64" width="200" height="104" rx="6" fill="#150f2b"/>
+      <rect x="400" y="64" width="200" height="104" rx="6" fill="rgba(255,92,122,0.1)" stroke="#ff5c7a" stroke-width="1"/>
+      <rect x="408" y="72" width="32" height="12" rx="2" fill="transparent" stroke="rgba(255,92,122,0.5)" stroke-width="0.8"/>
+      <text x="424.0" y="81" fill="#ff5c7a" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">PURE</text>
+      <text x="500" y="110.0" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">game/</text>
+      <text x="500" y="126.0" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">rules · art · sound</text>
+      <text x="500" y="139.0" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">HUD · renderer · tests</text>
+      <rect x="400" y="256" width="200" height="48" rx="6" fill="#150f2b"/>
+      <rect x="400" y="256" width="200" height="48" rx="6" fill="#211943" stroke="#efeaff" stroke-width="1"/>
+      <text x="500" y="277" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Gpu</text>
+      <text x="500" y="293" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">draws triangles</text>
+      <text x="160" y="284" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">OpenGL 3.3</text>
+      <text x="840" y="284" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">WebGL2</text>
+      <rect x="400" y="324" width="200" height="48" rx="6" fill="#150f2b"/>
+      <rect x="400" y="324" width="200" height="48" rx="6" fill="#211943" stroke="#efeaff" stroke-width="1"/>
+      <text x="500" y="345" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Speaker</text>
+      <text x="500" y="361" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">plays recordings</text>
+      <text x="160" y="352" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">XAudio2</text>
+      <text x="840" y="352" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Web Audio</text>
+      <rect x="400" y="392" width="200" height="48" rx="6" fill="#150f2b"/>
+      <rect x="400" y="392" width="200" height="48" rx="6" fill="#211943" stroke="#efeaff" stroke-width="1"/>
+      <text x="500" y="413" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Store</text>
+      <text x="500" y="429" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">one line of text</text>
+      <text x="160" y="420" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">best.txt</text>
+      <text x="840" y="420" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">localStorage</text>
+      <text x="160" y="124" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">keys · pads · touch</text>
+      <text x="840" y="124" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">keys · pads · touch</text>
+      <text x="500" y="488" fill="#b9b0d8" font-size="14" font-family="'Instrument Serif', serif" text-anchor="middle" font-style="italic">Tests provide a third set of layers, which do nothing.</text>
+      <line x1="32" y1="520" x2="968" y2="520" stroke="rgba(239,234,255,0.1)" stroke-width="0.8"/>
+      <text x="32" y="536" fill="#b9b0d8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="start" letter-spacing="0.18em">LEGEND</text>
+      <rect x="32" y="552" width="14" height="10" rx="2" fill="rgba(255,92,122,0.1)" stroke="#ff5c7a" stroke-width="1"/>
+      <text x="52" y="560" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">Pure package: no outside access</text>
+      <rect x="234" y="552" width="14" height="10" rx="2" fill="#211943" stroke="#efeaff" stroke-width="1"/>
+      <text x="254" y="560" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">Service the game asks for</text>
+      <rect x="405" y="552" width="14" height="10" rx="2" fill="rgba(92,200,240,0.06)" stroke="#5cc8f0" stroke-width="1"/>
+      <text x="425" y="560" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">Host</text>
+      <line x1="469" y1="558" x2="497" y2="558" stroke="#b9b0d8" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <text x="505" y="560" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">Calls the game each frame</text>
+      <line x1="656" y1="558" x2="684" y2="558" stroke="#5cc8f0" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <text x="692" y="560" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">Implemented by</text>
+    </svg>
+    </div>
+  </div>
+</body>
+</html>

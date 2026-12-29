@@ -121,6 +121,10 @@ On Windows, set the `BLOODWARDEN_LITE` environment variable for the lite graphic
 The game asks for the outside world through three Blood services, `Gpu`, `Speaker` and `Store`. Each platform supplies its
 own layer for them, and the tests supply ones that do nothing, so a test can play a four-minute game in moments.
 
+For a guided tour of how the code works, see [docs/TUTORIAL.md](docs/TUTORIAL.md).
+
+![The pure game package between a Windows host and a browser host, with three services implemented by each](docs/hosts.png)
+
 [`game/frame.blood`](game/frame.blood) lists everything that happens in a frame, in order: start there. Tuning values,
 colours and names are in [`game/consts.blood`](game/consts.blood). [AGENTS.md](AGENTS.md) has the design decisions, the
 Blood findings and how to work on the code.

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bloodwarden · Architecture</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Geist', system-ui, sans-serif; background: #150f2b; color: #efeaff; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 3rem 2rem; }
+    .frame { max-width: 1200px; width: 100%; min-width: 0; }
+    .eyebrow { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 0.66rem; font-weight: 500; letter-spacing: 0.18em; text-transform: uppercase; color: #b9b0d8; margin-bottom: 0.5rem; }
+    h1 { font-family: 'Instrument Serif', serif; font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem); font-weight: 400; letter-spacing: -0.02em; line-height: 1.15; margin-bottom: 1.5rem; }
+    .scroll { overflow-x: auto; }
+    svg { width: 100%; min-width: 1000px; display: block; }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture · Bloodwarden</p>
+    <h1>One frame of Bloodwarden</h1>
+    <div class="scroll">
+    <svg viewBox="0 0 1000 612" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="frame-title frame-desc">
+      <title id="frame-title">One frame of Bloodwarden</title>
+      <desc id="frame-desc">Each frame runs six steps from input to drawing; the game rules change the World and leave damage, effect and sound messages in lists that later steps empty, and the last step hands the picture, the sounds and the best score to the host.</desc>
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#b9b0d8"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ff5c7a"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#5cc8f0"/></marker>
+      </defs>
+      <rect width="100%" height="100%" fill="#150f2b"/>
+      <rect x="20" y="144" width="960" height="132" rx="8" fill="rgba(239,234,255,0.02)" stroke="rgba(239,234,255,0.1)" stroke-width="0.8"/>
+      <rect x="467" y="148" width="66" height="12" rx="2" fill="#150f2b"/>
+      <text x="500" y="157" fill="#a097c6" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">APP.FRAME</text>
+      <line x1="168" y1="220" x2="192" y2="220" stroke="#b9b0d8" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <line x1="328" y1="220" x2="352" y2="220" stroke="#ff5c7a" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+      <line x1="488" y1="220" x2="512" y2="220" stroke="#b9b0d8" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <line x1="648" y1="220" x2="672" y2="220" stroke="#b9b0d8" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <line x1="808" y1="220" x2="832" y2="220" stroke="#b9b0d8" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <line x1="260" y1="176" x2="260" y2="112" stroke="#b9b0d8" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+      <line x1="580" y1="176" x2="580" y2="112" stroke="#b9b0d8" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+      <line x1="740" y1="112" x2="740" y2="176" stroke="#b9b0d8" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+      <line x1="900" y1="112" x2="900" y2="176" stroke="#b9b0d8" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+      <line x1="260" y1="264" x2="260" y2="344" stroke="#ff5c7a" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+      <path d="M 808,376 H 869 Q 877,376 877,368 V 264" fill="none" stroke="#b9b0d8" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+      <line x1="922" y1="264" x2="922" y2="456" stroke="#5cc8f0" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <rect x="266" y="120" width="44" height="12" rx="2" fill="#150f2b"/>
+      <text x="288" y="129" fill="#b9b0d8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">EVENTS</text>
+      <rect x="586" y="120" width="32" height="12" rx="2" fill="#150f2b"/>
+      <text x="602" y="129" fill="#b9b0d8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">HITS</text>
+      <rect x="746" y="120" width="44" height="12" rx="2" fill="#150f2b"/>
+      <text x="768" y="129" fill="#b9b0d8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">DAMAGE</text>
+      <rect x="906" y="120" width="54" height="12" rx="2" fill="#150f2b"/>
+      <text x="933" y="129" fill="#b9b0d8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">FX · SFX</text>
+      <rect x="268" y="300" width="78" height="12" rx="2" fill="#150f2b"/>
+      <text x="307" y="309" fill="#ff5c7a" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">READ · WRITE</text>
+      <rect x="820" y="308" width="38" height="12" rx="2" fill="#150f2b"/>
+      <text x="839" y="317" fill="#b9b0d8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">READS</text>
+      <rect x="928" y="400" width="44" height="12" rx="2" fill="#150f2b"/>
+      <text x="950" y="409" fill="#5cc8f0" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">OUTPUT</text>
+      <rect x="32" y="48" width="936" height="64" rx="6" fill="#150f2b"/>
+      <rect x="32" y="48" width="936" height="64" rx="6" fill="rgba(239,234,255,0.03)" stroke="#b9b0d8" stroke-width="1" stroke-dasharray="5,4"/>
+      <rect x="40" y="56" width="40" height="12" rx="2" fill="transparent" stroke="rgba(185,176,216,0.5)" stroke-width="0.8"/>
+      <text x="60.0" y="65" fill="#b9b0d8" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">LISTS</text>
+      <text x="500" y="78" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Messages</text>
+      <text x="500" y="94" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">damage · player_hits · fx · sfx</text>
+      <rect x="32" y="176" width="136" height="88" rx="6" fill="#150f2b"/>
+      <rect x="32" y="176" width="136" height="88" rx="6" fill="#211943" stroke="#efeaff" stroke-width="1"/>
+      <rect x="40" y="184" width="40" height="12" rx="2" fill="transparent" stroke="rgba(239,234,255,0.4)" stroke-width="0.8"/>
+      <text x="60.0" y="193" fill="#efeaff" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">INPUT</text>
+      <text x="100" y="216" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Input</text>
+      <text x="100" y="232" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">input.blood</text>
+      <text x="100" y="245" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">keys · pads · touch</text>
+      <rect x="192" y="176" width="136" height="88" rx="6" fill="#150f2b"/>
+      <rect x="192" y="176" width="136" height="88" rx="6" fill="rgba(255,92,122,0.1)" stroke="#ff5c7a" stroke-width="1"/>
+      <rect x="200" y="184" width="40" height="12" rx="2" fill="transparent" stroke="rgba(255,92,122,0.5)" stroke-width="0.8"/>
+      <text x="220.0" y="193" fill="#ff5c7a" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">LOGIC</text>
+      <text x="260" y="216" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Game rules</text>
+      <text x="260" y="232" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">player · weapons</text>
+      <text x="260" y="245" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">waves · enemies · domes</text>
+      <rect x="352" y="176" width="136" height="88" rx="6" fill="#150f2b"/>
+      <rect x="352" y="176" width="136" height="88" rx="6" fill="#211943" stroke="#efeaff" stroke-width="1"/>
+      <rect x="360" y="184" width="32" height="12" rx="2" fill="transparent" stroke="rgba(239,234,255,0.4)" stroke-width="0.8"/>
+      <text x="376.0" y="193" fill="#efeaff" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">MOVE</text>
+      <text x="420" y="216" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Movement</text>
+      <text x="420" y="232" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">integrate</text>
+      <text x="420" y="245" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">wrap · time warp</text>
+      <rect x="512" y="176" width="136" height="88" rx="6" fill="#150f2b"/>
+      <rect x="512" y="176" width="136" height="88" rx="6" fill="#211943" stroke="#efeaff" stroke-width="1"/>
+      <rect x="520" y="184" width="48" height="12" rx="2" fill="transparent" stroke="rgba(239,234,255,0.4)" stroke-width="0.8"/>
+      <text x="544.0" y="193" fill="#efeaff" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">COLLIDE</text>
+      <text x="580" y="216" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Collisions</text>
+      <text x="580" y="232" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">bolts · missiles</text>
+      <text x="580" y="245" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">shots · pickups</text>
+      <rect x="672" y="176" width="136" height="88" rx="6" fill="#150f2b"/>
+      <rect x="672" y="176" width="136" height="88" rx="6" fill="#211943" stroke="#efeaff" stroke-width="1"/>
+      <rect x="680" y="184" width="48" height="12" rx="2" fill="transparent" stroke="rgba(239,234,255,0.4)" stroke-width="0.8"/>
+      <text x="704.0" y="193" fill="#efeaff" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">RESOLVE</text>
+      <text x="740" y="216" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Resolve</text>
+      <text x="740" y="232" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">apply_damage</text>
+      <text x="740" y="245" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">death · respawn</text>
+      <rect x="832" y="176" width="136" height="88" rx="6" fill="#150f2b"/>
+      <rect x="832" y="176" width="136" height="88" rx="6" fill="#211943" stroke="#efeaff" stroke-width="1"/>
+      <rect x="840" y="184" width="48" height="12" rx="2" fill="transparent" stroke="rgba(239,234,255,0.4)" stroke-width="0.8"/>
+      <text x="864.0" y="193" fill="#efeaff" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">PRESENT</text>
+      <text x="900" y="216" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Present</text>
+      <text x="900" y="232" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">fx · scene · hud</text>
+      <text x="900" y="245" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">render · audio</text>
+      <rect x="32" y="344" width="776" height="64" rx="6" fill="#150f2b"/>
+      <rect x="32" y="344" width="776" height="64" rx="6" fill="rgba(239,234,255,0.05)" stroke="#b9b0d8" stroke-width="1"/>
+      <rect x="40" y="352" width="40" height="12" rx="2" fill="transparent" stroke="rgba(185,176,216,0.5)" stroke-width="0.8"/>
+      <text x="60.0" y="361" fill="#b9b0d8" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">STATE</text>
+      <text x="420" y="374" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">World</text>
+      <text x="420" y="390" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">game · ps · player · enemies · colonists · domes · particles</text>
+      <rect x="832" y="456" width="136" height="72" rx="6" fill="#150f2b"/>
+      <rect x="832" y="456" width="136" height="72" rx="6" fill="rgba(92,200,240,0.06)" stroke="#5cc8f0" stroke-width="1"/>
+      <rect x="840" y="464" width="28" height="12" rx="2" fill="transparent" stroke="rgba(92,200,240,0.5)" stroke-width="0.8"/>
+      <text x="854.0" y="473" fill="#5cc8f0" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">OUT</text>
+      <text x="900" y="494" fill="#efeaff" font-size="12" font-family="'Geist', sans-serif" text-anchor="middle" font-weight="600">Services</text>
+      <text x="900" y="510" fill="#b9b0d8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Gpu · Speaker · Store</text>
+      <line x1="32" y1="552" x2="968" y2="552" stroke="rgba(239,234,255,0.1)" stroke-width="0.8"/>
+      <text x="32" y="568" fill="#b9b0d8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="start" letter-spacing="0.18em">LEGEND</text>
+      <rect x="32" y="584" width="14" height="10" rx="2" fill="rgba(255,92,122,0.1)" stroke="#ff5c7a" stroke-width="1"/>
+      <text x="52" y="592" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">Focal: game rules</text>
+      <rect x="162" y="584" width="14" height="10" rx="2" fill="#211943" stroke="#efeaff" stroke-width="1"/>
+      <text x="182" y="592" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">System step</text>
+      <rect x="262" y="584" width="14" height="10" rx="2" fill="rgba(239,234,255,0.05)" stroke="#b9b0d8" stroke-width="1"/>
+      <text x="282" y="592" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">Shared state</text>
+      <rect x="367" y="584" width="14" height="10" rx="2" fill="rgba(239,234,255,0.03)" stroke="#b9b0d8" stroke-width="1" stroke-dasharray="3,2"/>
+      <text x="387" y="592" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">Messages</text>
+      <rect x="451" y="584" width="14" height="10" rx="2" fill="rgba(92,200,240,0.06)" stroke="#5cc8f0" stroke-width="1"/>
+      <text x="471" y="592" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">Host services</text>
+      <line x1="561" y1="590" x2="589" y2="590" stroke="#b9b0d8" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <text x="597" y="592" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">Runs next</text>
+      <line x1="666" y1="590" x2="694" y2="590" stroke="#b9b0d8" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+      <text x="702" y="592" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">Message or read</text>
+      <line x1="802" y1="590" x2="830" y2="590" stroke="#5cc8f0" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <text x="838" y="592" fill="#b9b0d8" font-size="8.5" font-family="'Geist', sans-serif" text-anchor="start">To the host</text>
+    </svg>
+    </div>
+  </div>
+</body>
+</html>

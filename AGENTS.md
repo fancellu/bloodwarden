@@ -1,7 +1,8 @@
 # Working on Bloodwarden
 
 A port of Starwarden (Rust, Bevy 0.20) to Blood 0.0.26. Read [README.md](README.md) first for what it is and how to build
-it. The Rust source is the reference for how the game should behave and look.
+it, and [docs/TUTORIAL.md](docs/TUTORIAL.md) for how the code fits together. The Rust source is the reference for how the
+game should behave and look.
 
 ## Loop
 
@@ -104,6 +105,11 @@ bright, and the HUD's crimson ones go exactly on top.
 ## Tests
 
 When you add a rule, break it on purpose once and see a test fail. An audit found eight rules that no test noticed.
+
+## Diagrams
+
+`docs/hosts`, `frame` and `colonist` are hand-placed SVG in a web page, each with a picture of it for Markdown. When a
+change makes one wrong, edit the `.html` and take the `.png` again at 1200 pixels wide and 1.5 scale.
 
 ## Style
 
