@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>The build times of Bloodwarden and Starwarden</title>
+  <link rel="stylesheet" href="style/blood.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="ink" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.045 0.07" numOctaves="2" seed="7"/><feDisplacementMap in="SourceGraphic" scale="4.4" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+  <div class="page" style="padding: 44px 48px 36px">
+    <p style="font-size: 25px; margin-bottom: 24px">a clean build is <span class="stamp">52–56× faster</span> without an engine.</p>
+    <table class="bars">
+      <tr><th style="width: 280px">Windows program</th><th style="color: var(--red-text)">Bloodwarden</th><th class="end">Starwarden (100%)</th><th class="end" style="width: 180px"></th><th class="end" style="width: 150px">Bloodwarden</th><th class="end" style="width: 150px">Starwarden</th></tr>
+      <tr><td>clean debug build</td><td colspan="2"><div class="track"><i style="width: 1.76%"></i></div></td><td class="end red">56× faster</td><td class="end">3.5 s</td><td class="end them">197 s</td></tr>
+      <tr><td>clean release build</td><td colspan="2"><div class="track"><i style="width: 1.91%"></i></div></td><td class="end red">52× faster</td><td class="end">5.0 s</td><td class="end them">262 s</td></tr>
+      <tr><td>debug, one edit</td><td colspan="2"><div class="track"><i style="width: 10.8%"></i></div></td><td class="end red">9× faster</td><td class="end">1.7 s</td><td class="end them">15.7 s</td></tr>
+      <tr><td>debug, no change</td><td colspan="2"><div class="track"><i style="width: 56%"></i></div></td><td class="end red">1.8× faster</td><td class="end">0.48 s</td><td class="end them">0.85 s</td></tr>
+    </table>
+  </div>
+</body>
+</html>

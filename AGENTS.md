@@ -112,9 +112,9 @@ The documentation follows [blood-lang.org](https://blood-lang.org), as many Bloo
 Markdown, so the look lives in pictures and badges, and the Markdown stays plain. This is for the documentation only: the
 game keeps Starwarden's neon.
 
-**How it is made.** `banner`, `tutorial`, `size`, `hosts`, `frame` and `colonist` in `docs/` are each a web page and a
-picture of it. They share `docs/style/blood.css`. Edit the `.html`, never the `.png`, then draw them all again and look at
-them:
+**How it is made.** `banner`, `tutorial`, `size`, `build-time`, `hosts`, `frame` and `colonist` in `docs/` are each a web
+page and a picture of it. They share `docs/style/blood.css`. Edit the `.html`, never the `.png`, then draw them all
+again and look at them:
 
 ```sh
 python tools/draw_docs.py

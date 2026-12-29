@@ -60,7 +60,7 @@ of it applies here.
 The commands below are for a Unix shell. On Windows, use Git Bash.
 
 You need Blood 0.0.26, Clang 16 or newer with `lld-link` and `wasm-ld` (`scoop install llvm`), and for the Windows version
-the Visual C++ build tools and the Windows SDK. The first build takes the longest; after that, seconds.
+the Visual C++ build tools and the Windows SDK. Even a clean build takes [seconds](#build-time).
 
 <https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-windows-x86_64.zip>
 
@@ -105,6 +105,25 @@ Debug builds of the Windows programs are 1.8 MB and 87 MB. Sizes are as Windows 
 
 The game is light enough that this costs no speed worth measuring: thin, full and smallest all take about 6% of one
 processor core.
+
+### Build time
+
+<img src="docs/build-time.png" width="100%" alt="Build times of the Windows program, Bloodwarden against Starwarden. Clean debug build: 3.5 s against 197 s, 56 times faster. Clean release build: 5.0 s against 262 s, 52 times faster. Debug after changing one constant: 1.7 s against 15.7 s, 9 times faster. Debug with nothing changed: 0.48 s against 0.85 s, 1.8 times faster.">
+
+Most of Starwarden's clean build is Bevy and its libraries, over 350 crates, which it optimises fully even for debug. The
+"one edit" is the same in both: a new width for the world. Measured on a Ryzen 9 7950X (16 cores) with 64 GB in December
+2026, with everything already downloaded.
+
+Blood keeps compiled code outside this folder, so deleting `build/` does not make the next build a clean one. Give it an
+empty cache instead:
+
+```sh
+export BLOOD_CACHE_DIR="$(cygpath -w "$(mktemp -d)")"
+time blood build bloodwarden.desktop.main --dev -o build/debug.exe
+rm -r "$BLOOD_CACHE_DIR"; unset BLOOD_CACHE_DIR
+```
+
+For Starwarden, `cargo build --target-dir` with an empty folder does the same.
 
 ### Best score
 

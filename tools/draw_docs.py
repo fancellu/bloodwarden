@@ -17,7 +17,7 @@ SCENES = {
     "scene-tutorial": ("dome.png", (380, 500, 1180, 720), (0, 0, 800, 100)),
 }
 # Page, and its height in CSS pixels. All are 1200 wide.
-PAGES = {"banner": 630, "tutorial": 330, "size": 330, "hosts": 780, "frame": 830, "colonist": 780}
+PAGES = {"banner": 630, "tutorial": 330, "size": 330, "build-time": 383, "hosts": 780, "frame": 830, "colonist": 780}
 
 
 def dots(source, box, empty):
