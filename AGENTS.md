@@ -1,6 +1,6 @@
 # Working on Bloodwarden
 
-A port of Starwarden (Rust, Bevy 0.20) to Blood 0.0.26. Read [README.md](README.md) first for what it is and how to build
+A port of Starwarden (Rust, Bevy 0.20) to Blood 0.0.28. Read [README.md](README.md) first for what it is and how to build
 it, and [docs/TUTORIAL.md](docs/TUTORIAL.md) for how the code fits together. The Rust source is the reference for how the
 game should behave and look.
 
@@ -40,7 +40,7 @@ to a scratch folder.
 - **The renderer is written once** in `render.blood`, in the GLSL that OpenGL 3.3 and WebGL2 share. Hosts add the
   `#version` line.
 
-## Findings: Blood 0.0.26
+## Findings: Blood 0.0.28
 
 - `let x = v[i]` on a struct that is not `Copy` makes a silent deep copy, and writes to it are lost
   ([#649](https://github.com/anomalyco/blood/issues/649)). So things in play are `Copy`: read one out, change it, write
@@ -53,7 +53,8 @@ to a scratch folder.
 - A long session outgrows `f32`: sixty frames a second blur together after a day. Use `w.blink` for blinking, and `f64` for
   anything that adds up over time.
 - Layers can only be provided in `main`, in tests or in `@export`s, so `main` opens the window and then provides them.
-- `provide { std.Unsafe }` has to be the outermost block when a service has `@indirect` operations.
+- Before 0.0.28, `std.Unsafe` needed a `provide` block of its own, outside the others. It no longer does, though `main`
+  still has one.
 - A layer cannot capture something mutable. State goes in a `let` in the layer, behind a `std.sync.Mutex`.
 - Defaults for fields must be constants: `-SHIELD_FALL` inside a struct literal is refused, a `const` is fine.
 - A `priv` method or layer is visible only in its own file, even to other files in the namespace. A `priv` free function
@@ -76,6 +77,7 @@ to a scratch folder.
 - Browsers may drop the graphics context, even while the page loads. `game_graphics_lost` makes everything again.
 - Safari's touch identifiers can be huge or negative, so `host.js` hands out its own small ones.
 - If a frame stops half way, the game's handle stays empty. `host.js` shows the first error and calls no more frames.
+  Since 0.0.27 the module also refuses every call after a trap, `blood_free` included.
 - Windows tells a window to resize itself for a display with another scale, but `DefWindowProcA` ignores that, so
   `fit_display` does it.
 - Browsers do not count the *start* of a touch as permission to play sound, only its end. Tried in Chrome.
