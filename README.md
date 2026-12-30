@@ -74,6 +74,9 @@ build/bloodwarden.exe
 
 It needs a graphics driver with OpenGL 3.3, and a processor with AVX2 unless you set `BLOOD_CPU=x86-64` when building.
 
+Building and `blood test` both print a warning about `xinput.lib` and `DllMain`. It is harmless: the gamepad library in the
+Windows SDK lists a function that it should not, and the linker skips it.
+
 **Browser**
 
 ```sh
