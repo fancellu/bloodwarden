@@ -18,9 +18,12 @@ Package {
             // opengl32, xinput, xaudio2, ole32
             "wgl*", "gl*", "XInputGetState", "XAudio2Create", "CoInitializeEx"
         ]
-        windows: Link {
-            libs: ["user32", "gdi32", "opengl32", "xinput", "xaudio2", "ole32"]
-            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
-        }
+        links: [
+            Link {
+                target: "windows"
+                libs: ["user32", "gdi32", "opengl32", "xinput", "xaudio2", "ole32"]
+                ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+            }
+        ]
     }
 }

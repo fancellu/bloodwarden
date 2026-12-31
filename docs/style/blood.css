@@ -50,4 +50,4 @@ body { background: var(--ground); color: var(--white); font: 500 20px/1.75 "Open
 .bars .red { color: var(--red-text); }
 .bars .them { color: var(--grey); font-weight: 400; }
 .track { height: 26px; border: 1px solid var(--track); background: repeating-linear-gradient(135deg, transparent 0 5px, var(--track) 5px 6.4px); }
-.track i { display: block; height: 24px; background: var(--red); border-right: 3px solid var(--ground); }
+.track i { display: block; height: 24px; background: var(--red); box-shadow: 3px 0 var(--ground); }

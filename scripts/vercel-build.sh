@@ -6,7 +6,7 @@
 # To try it locally in the same OS, see "Deploy to Vercel" in README.md.
 set -euo pipefail
 
-BLOOD_VERSION="0.0.28" # keep in step with workspace.blood
+BLOOD_VERSION="0.0.29" # keep in step with workspace.blood
 LLVM="22"
 TOOLS="$HOME/.bloodwarden-tools"
 BLOOD_HOME="$TOOLS/blood-$BLOOD_VERSION"
