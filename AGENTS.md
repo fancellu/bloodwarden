@@ -1,6 +1,6 @@
 # Working on Bloodwarden
 
-A port of Starwarden (Rust, Bevy 0.20) to Blood 0.0.29. Read [README.md](README.md) first for what it is and how to build
+A port of Starwarden (Rust, Bevy 0.20) to Blood 0.0.30. Read [README.md](README.md) first for what it is and how to build
 it, and [docs/TUTORIAL.md](docs/TUTORIAL.md) for how the code fits together. The Rust source is the reference for how the
 game should behave and look.
 
@@ -40,7 +40,7 @@ to a scratch folder.
 - **The renderer is written once** in `render.blood`, in the GLSL that OpenGL 3.3 and WebGL2 share. Hosts add the
   `#version` line.
 
-## Findings: Blood 0.0.29
+## Findings: Blood 0.0.30
 
 - `let x = v[i]` on a struct that is not `Copy` makes a silent deep copy, and writes to it are lost
   ([#649](https://github.com/anomalyco/blood/issues/649)). So things in play are `Copy`: read one out, change it, write
@@ -67,6 +67,8 @@ to a scratch folder.
 - **Moving to a newer Blood.** It may refuse a checkout pinned to an older one, so change `toolchain` in `workspace.blood`
   first, and `BLOOD_VERSION` in `scripts/vercel-build.sh` with it. `blood rewrite`, which migrates code, does not run on
   Windows: use the Docker command under "Deploy to Vercel" in the README. Then measure the sizes and build times again.
+- **Timing builds.** Compare two versions on the same day, taking turns, each unpacked the same way. Give every clean build
+  a new `BLOOD_CACHE_DIR`, and do not count the first rebuild after one: it can take twice as long as the next.
 
 ## Findings: platforms
 

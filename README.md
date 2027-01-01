@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://bloodwarden.vercel.app/"><img alt="Play it in your browser" src="https://img.shields.io/badge/play-in%20your%20browser-dc1f3a?style=flat-square&labelColor=161616"></a>
-  <a href="https://github.com/anomalyco/blood"><img alt="Written in Blood 0.0.29" src="https://img.shields.io/badge/blood-0.0.29-dc1f3a?style=flat-square&labelColor=161616"></a>
+  <a href="https://github.com/anomalyco/blood"><img alt="Written in Blood 0.0.30" src="https://img.shields.io/badge/blood-0.0.30-dc1f3a?style=flat-square&labelColor=161616"></a>
   <a href="#build-and-run"><img alt="Runs on Windows and the web" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Web-dc1f3a?style=flat-square&labelColor=161616"></a>
   <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-dc1f3a?style=flat-square&labelColor=161616"></a>
 </p>
@@ -22,7 +22,7 @@
   <a href="#licences">Licences</a>
 </p>
 
-A side-scrolling planet-defence shooter written in [Blood](https://blood-lang.org) 0.0.29. It is a port of
+A side-scrolling planet-defence shooter written in [Blood](https://blood-lang.org) 0.0.30. It is a port of
 [Starwarden](https://github.com/fancellu/starwarden), a Rust game made with Bevy, and plays the same. It runs on Windows
 and in the browser (WebAssembly), with keyboard, gamepad or touch.
 
@@ -59,10 +59,10 @@ of it applies here.
 
 The commands below are for a Unix shell. On Windows, use Git Bash.
 
-You need Blood 0.0.29, Clang 16 or newer with `lld-link` and `wasm-ld` (`scoop install llvm`), and for the Windows version
+You need Blood 0.0.30, Clang 16 or newer with `lld-link` and `wasm-ld` (`scoop install llvm`), and for the Windows version
 the Visual C++ build tools and the Windows SDK. Even a clean build takes [seconds](#build-time).
 
-<https://github.com/anomalyco/blood/releases/download/v0.0.29/blood-0.0.29-windows-x86_64.zip>
+<https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip>
 
 **Windows**
 
@@ -89,7 +89,7 @@ host. It needs WebGL2, which every current browser has.
 
 ### Size
 
-<img src="docs/size.png" width="100%" alt="Release builds of Bloodwarden, made with Blood 0.0.29, against Starwarden. Windows program: 0.77 MB against 62 MB, 81 times smaller, and 25% smaller than with Blood 0.0.28. WebAssembly: 0.35 MB against 28 MB, 80 times smaller, but 3% bigger than with 0.0.28. The same, compressed: 0.15 MB against 7.2 MB, 49 times smaller, and 1% smaller than with 0.0.28.">
+<img src="docs/size.png" width="100%" alt="Release builds of Bloodwarden, made with Blood 0.0.30, against Starwarden. Windows program: 0.77 MB against 62 MB, 81 times smaller, and 25% smaller than with Blood 0.0.28. WebAssembly: 0.35 MB against 28 MB, 80 times smaller, but 3% bigger than with 0.0.28. The same, compressed: 0.15 MB against 7.2 MB, 49 times smaller, and 1% smaller than with 0.0.28.">
 
 All are release builds, as made by the commands above and by Starwarden's own README. "Compressed" is what Vercel sends.
 Debug builds of the Windows programs are 1.5 MB and 87 MB. Sizes are as Windows shows them (1 MB is
@@ -97,7 +97,7 @@ Debug builds of the Windows programs are 1.5 MB and 87 MB. Sizes are as Windows 
 
 The same game with each version of Blood it has used:
 
-| | 0.0.26 | 0.0.28 | 0.0.29 |
+| | 0.0.26 | 0.0.28 | 0.0.29 and 0.0.30 |
 | --- | --- | --- | --- |
 | Windows program | 1,055 KB | 1,059 KB | 792 KB |
 | WebAssembly | 366 KB | 347 KB | 357 KB |
@@ -119,13 +119,14 @@ processor core.
 
 ### Build time
 
-<img src="docs/build-time.png" width="100%" alt="Build times of the Windows program, Bloodwarden with Blood 0.0.29 against Starwarden. Clean debug build: 2.6 s against 197 s, 75 times faster, and 3% less than with Blood 0.0.28. Clean release build: 3.9 s against 262 s, 67 times faster, and 17% less than with 0.0.28. Debug after changing one constant: 1.0 s against 15.7 s, 16 times faster, and the same as with 0.0.28. Debug with nothing changed: 0.33 s against 0.85 s, 2.6 times faster, and 8% less than with 0.0.28.">
+<img src="docs/build-time.png" width="100%" alt="Build times of the Windows program, Bloodwarden with Blood 0.0.30 against Starwarden. Clean debug build: 2.6 s against 197 s, 75 times faster, and 3% less than with Blood 0.0.28. Clean release build: 3.9 s against 262 s, 67 times faster, and 17% less than with 0.0.28. Debug after changing one constant: 1.0 s against 15.7 s, 16 times faster, and the same as with 0.0.28. Debug with nothing changed: 0.33 s against 0.85 s, 2.6 times faster, and 8% less than with 0.0.28.">
 
 Most of Starwarden's clean build is Bevy and its libraries, over 350 crates, which it optimises fully even for debug. The
 "one edit" is the same in both: a new width for the world. Measured on a Ryzen 9 7950X (16 cores) with 64 GB in December
 2026, with everything already downloaded.
 
-With Blood 0.0.28, on the same machine and day, the four took 2.7 s, 4.7 s, 1.0 s and 0.36 s.
+With Blood 0.0.28, on the same machine and day, the four took 2.7 s, 4.7 s, 1.0 s and 0.36 s. The chart was
+measured with 0.0.29; side by side, 0.0.30 takes the same time and makes the same release programs, byte for byte.
 
 Blood keeps compiled code outside this folder, so deleting `build/` does not make the next build a clean one. Give it an
 empty cache instead:
